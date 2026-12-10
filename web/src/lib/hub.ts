@@ -1,0 +1,663 @@
+import { createContext, createElement, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+
+import { MJPEGExtractor, SSEParser, parseApiError } from "./parsers";
+
+// What the hub sends: GET /api/state and the "state" events of /api/stream
+// (internal/hub/home.go State), plus GET /api/events and the "event" events
+// (internal/events/events.go).
+// Golden rule of the dashboard: a button only sends a request; what is shown
+// always comes from the state the Arduino reports back through the hub.
+//
+// Security contract for SmartHome:
+// - Bearer token lives exclusively in React / JS heap memory (never in
+//   localStorage, sessionStorage, cookies, or URL query strings).
+// - Every protected request (REST, SSE, MJPEG, snapshots) sends
+//   "Authorization: Bearer <token>" (no loopback bypass, no ?token=).
+// - Every state-changing POST also sends "X-Smarthome: 1" (CSRF guard).
+
+export type Level = "info" | "warn" | "alert";
+export type Tone = "teal" | "coral" | "ochre" | "ink";
+
+export interface HealthResponse {
+  status: string;
+  backend_ok: boolean;
+  serial_connected: boolean;
+  serial_online: boolean;
+  timestamp: string;
+}
+
+export interface HubEvent {
+  id: number;
+  time: string;
+  level: Level;
+  kind: string;
+  msg: string;
+  snapshot?: string;
+}
+
+export interface Person { x: number; y: number; w: number; h: number; score: number; moving: boolean }
+
+export interface Appliance {
+  id: string;
+  name: string;
+  kind: "light" | "ac" | "heater" | "fan";
+  room: string;
+  on: boolean;
+  level: number;
+  target?: number;
+  mode?: string;
+  active: boolean;
+  watts: number;
+  inhibit?: string;
+}
+
+export interface User { id: string; name: string; tag: string; enabled: boolean; last_seen?: string | null }
+
+export interface HubState {
+  link: {
+    connected: boolean;
+    online: boolean;
+    seq: number;
+    sig_mode: string;
+    stats: {
+      frames: number;
+      bad_sig: number;
+      replays: number;
+      malformed: number;
+      sensor_faults?: number;
+      gaps: number;
+      reboots: number;
+    };
+    last_raw?: string;
+    error?: string;
+  };
+  sensors: {
+    t: number | null;
+    h: number | null;
+    gas: number;
+    gas_level: string;
+    gas_alarm_below: number;
+    pir: number;
+    temp_level: string;
+    temp_alarm_above: number;
+  } | null;
+  door: {
+    known: boolean;
+    relay: number;
+    trigger: string;
+    lockdown: number;
+    want_lockdown: boolean;
+    pending: { cmd: string; source: string; user?: string } | null;
+    last_scan: { tag: string; name?: string; granted: boolean; at: string } | null;
+  };
+  security: {
+    mode: "HOME" | "AWAY";
+    armed: boolean;
+    arm_in_s: number;
+    intruder: { at: string; reason: string; snapshot?: string } | null;
+    gas_emergency: boolean;
+    heat_alarm: boolean;
+  };
+  appliances: Appliance[];
+  power_w: number;
+  users: User[];
+  enroll: { name: string; until: string } | null;
+  banner: { level: Level; kind: string; msg: string; at: string; snapshot?: string } | null;
+  camera: { enabled: boolean; ok: boolean; error?: string; score: number; motion: boolean; fps: number };
+  ai?: {
+    enabled: boolean;
+    ready: boolean;
+    active: boolean;
+    ok: boolean;
+    model?: string;
+    error?: string;
+    infer_ms: number;
+    persons: Person[] | null;
+    age_ms: number;
+  };
+  sim: boolean;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+// ------------------------------------------------------------------ in-memory Bearer session
+
+let activeToken: string | null = null;
+let unauthorizedCallback: ((reason: string) => void) | null = null;
+
+/** Stores or clears the active Bearer token strictly in process memory. */
+export function setActiveToken(token: string | null, onUnauthorized?: (reason: string) => void) {
+  activeToken = token;
+  unauthorizedCallback = onUnauthorized ?? null;
+}
+
+export function getActiveToken(): string | null {
+  return activeToken;
+}
+
+interface AuthSession {
+  token: string;
+  onUnauthorized: (reason: string) => void;
+}
+
+const AuthTokenContext = createContext<AuthSession | null>(null);
+
+export function AuthTokenProvider({
+  token,
+  onUnauthorized,
+  children,
+}: {
+  token: string;
+  onUnauthorized: (reason: string) => void;
+  children: ReactNode;
+}) {
+  // Synchronize synchronously during render and clean up on unmount.
+  setActiveToken(token, onUnauthorized);
+  useEffect(() => {
+    setActiveToken(token, onUnauthorized);
+    return () => {
+      if (activeToken === token) setActiveToken(null);
+    };
+  }, [token, onUnauthorized]);
+
+  return createElement(AuthTokenContext.Provider, { value: { token, onUnauthorized } }, children);
+}
+
+export function useAuthSession(): AuthSession {
+  const ctx = useContext(AuthTokenContext);
+  if (!ctx) throw new Error("useAuthSession outside AuthTokenProvider");
+  return ctx;
+}
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+const HEARTBEAT_WATCHDOG_MS = 40_000;
+
+function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): { signal: AbortSignal; cleanup: () => void } {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(new Error("request timeout")), timeoutMs);
+  const onAbort = () => ctrl.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) ctrl.abort(signal.reason);
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: ctrl.signal,
+    cleanup: () => {
+      window.clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
+/** Public health check (GET /api/health — no secrets, no auth required). */
+export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
+  const { signal: combined, cleanup } = withTimeout(signal, DEFAULT_TIMEOUT_MS);
+  try {
+    const r = await fetch("/api/health", { method: "GET", headers: { Accept: "application/json" }, cache: "no-store", signal: combined });
+    const text = await r.text();
+    if (!r.ok) {
+      const err = parseApiError(r.status, r.statusText, text);
+      throw new ApiError(r.status, err.code, err.message);
+    }
+    return JSON.parse(text) as HealthResponse;
+  } finally {
+    cleanup();
+  }
+}
+
+/** Validates a candidate Bearer token against GET /api/state without persisting it. */
+export async function verifyToken(token: string, signal?: AbortSignal): Promise<HubState> {
+  const { signal: combined, cleanup } = withTimeout(signal, DEFAULT_TIMEOUT_MS);
+  try {
+    const r = await fetch("/api/state", {
+      method: "GET",
+      headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: combined,
+    });
+    const text = await r.text();
+    if (!r.ok) {
+      const err = parseApiError(r.status, r.statusText, text);
+      throw new ApiError(r.status, err.code, err.message);
+    }
+    return JSON.parse(text) as HubState;
+  } finally {
+    cleanup();
+  }
+}
+
+/** POST an action. Every action carries Bearer auth + the CSRF header X-Smarthome: 1. */
+export async function api<T = { ok: boolean }>(path: string, body: object = {}): Promise<T> {
+  const tok = activeToken;
+  if (!tok) {
+    throw new ApiError(401, "unauthorized", "Not authenticated — connect with API token first");
+  }
+  const { signal, cleanup } = withTimeout(undefined, DEFAULT_TIMEOUT_MS);
+  try {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Smarthome": "1",
+        Authorization: `Bearer ${tok}`,
+      },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal,
+    });
+    const text = await r.text();
+    if (!r.ok) {
+      const err = parseApiError(r.status, r.statusText, text);
+      if (r.status === 401) {
+        unauthorizedCallback?.(err.message || "Session unauthorized");
+      }
+      throw new ApiError(r.status, err.code, err.message);
+    }
+    return (text.trim() ? JSON.parse(text) : { ok: true }) as T;
+  } finally {
+    cleanup();
+  }
+}
+
+export const snapshotURL = (name: string) => `/api/snapshots/${encodeURIComponent(name)}`;
+
+/**
+ * Fetches an authenticated image (e.g., /api/snapshots/{name}) using
+ * Authorization: Bearer and returns a managed Blob Object URL.
+ * Always revokes every created Object URL on replacement, error, or unmount.
+ */
+export function useAuthImage(path: string | null | undefined) {
+  const { token, onUnauthorized } = useAuthSession();
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const unauthRef = useRef(onUnauthorized);
+  useEffect(() => { unauthRef.current = onUnauthorized; });
+
+  useEffect(() => {
+    if (!path || !token) {
+      setUrl(null);
+      setFailed(false);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    const ctrl = new AbortController();
+    const { signal, cleanup } = withTimeout(ctrl.signal, DEFAULT_TIMEOUT_MS);
+    setFailed(false);
+
+    fetch(path, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}`, Accept: "image/jpeg" },
+      cache: "no-store",
+      signal,
+    })
+      .then(async (r) => {
+        if (!r.ok) {
+          const text = await r.text().catch(() => "");
+          const err = parseApiError(r.status, r.statusText, text);
+          if (r.status === 401) unauthRef.current(err.message);
+          throw new ApiError(r.status, err.code, err.message);
+        }
+        return r.blob();
+      })
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setUrl(null);
+          setFailed(true);
+        }
+      })
+      .finally(cleanup);
+
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
+      }
+      setUrl(null);
+    };
+  }, [path, token]);
+
+  return { url, failed };
+}
+
+/**
+ * Streams GET /api/camera.mjpg with Authorization: Bearer and invokes onFrame
+ * for each complete JPEG frame as a Blob. Callers must revoke every Object URL
+ * they create from the emitted Blobs.
+ */
+export async function connectMJPEG(
+  token: string,
+  onFrame: (blob: Blob) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const res = await fetch("/api/camera.mjpg", {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "multipart/x-mixed-replace, image/jpeg",
+    },
+    cache: "no-store",
+    signal,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    const err = parseApiError(res.status, res.statusText, text);
+    throw new ApiError(res.status, err.code, err.message);
+  }
+  if (!res.body) {
+    throw new Error("MJPEG stream body unavailable");
+  }
+
+  const reader = res.body.getReader();
+  const extractor = new MJPEGExtractor();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      for (const frameBytes of extractor.feed(value)) {
+        const copy = new Uint8Array(frameBytes.byteLength);
+        copy.set(frameBytes);
+        onFrame(new Blob([copy], { type: "image/jpeg" }));
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/**
+ * Live state from the hub: the last 300 events first, then the SSE stream
+ * opened via fetch() + ReadableStream with Authorization: Bearer <token>.
+ * The stream starts with the version of the dashboard files the hub serves;
+ * when it reconnects to a hub with other files (an update), the page reloads
+ * itself, since the kiosk has no address bar and often no keyboard.
+ */
+export function useHub(
+  token: string,
+  onAlert?: (e: HubEvent) => void,
+  onUnauthorized?: (reason: string) => void,
+) {
+  const [state, setState] = useState<HubState | null>(null);
+  const [events, setEvents] = useState<HubEvent[]>([]);
+  const [connected, setConnected] = useState(true);
+  const alert = useRef(onAlert);
+  const unauth = useRef(onUnauthorized);
+  useEffect(() => { alert.current = onAlert; });
+  useEffect(() => { unauth.current = onUnauthorized; });
+
+  useEffect(() => {
+    let closed = false;
+    let version = "";
+    let newest = 0;
+    let backoffMs = 1000;
+    let retryTimer = 0;
+    let watchdogTimer = 0;
+    let streamCtrl: AbortController | null = null;
+    const initCtrl = new AbortController();
+
+    const clearTimers = () => {
+      window.clearTimeout(retryTimer);
+      window.clearTimeout(watchdogTimer);
+    };
+
+    const armWatchdog = (ctrl: AbortController) => {
+      window.clearTimeout(watchdogTimer);
+      watchdogTimer = window.setTimeout(() => {
+        ctrl.abort(new Error("SSE heartbeat timeout"));
+      }, HEARTBEAT_WATCHDOG_MS);
+    };
+
+    const scheduleReconnect = () => {
+      if (closed) return;
+      setConnected(false);
+      const delay = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 10_000);
+      retryTimer = window.setTimeout(() => {
+        if (!closed) void openStream();
+      }, delay);
+    };
+
+    const openStream = async () => {
+      if (closed) return;
+      streamCtrl?.abort();
+      const ctrl = new AbortController();
+      streamCtrl = ctrl;
+      armWatchdog(ctrl);
+
+      try {
+        const res = await fetch("/api/stream", {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "text/event-stream",
+          },
+          cache: "no-store",
+          signal: ctrl.signal,
+        });
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          const err = parseApiError(res.status, res.statusText, text);
+          if (res.status === 401) {
+            closed = true;
+            clearTimers();
+            unauth.current?.(err.message || "Unauthorized");
+            return;
+          }
+          throw new ApiError(res.status, err.code, err.message);
+        }
+        if (!res.body) throw new Error("SSE stream body unavailable");
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        const parser = new SSEParser();
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done || closed) break;
+            armWatchdog(ctrl);
+            const chunk = decoder.decode(value, { stream: true });
+            for (const msg of parser.feed(chunk)) {
+              try {
+                if (msg.event === "hello") {
+                  const v = (JSON.parse(msg.data) as { web?: string }).web ?? "";
+                  if (version && v && v !== version) {
+                    location.reload();
+                    return;
+                  }
+                  if (v) version = v;
+                  backoffMs = 1000;
+                } else if (msg.event === "state") {
+                  setState(JSON.parse(msg.data) as HubState);
+                  setConnected(true);
+                  backoffMs = 1000;
+                } else if (msg.event === "event") {
+                  const e = JSON.parse(msg.data) as HubEvent;
+                  if (e.id <= newest) continue;
+                  newest = e.id;
+                  setEvents((list) => [e, ...list].slice(0, 500));
+                  if (e.level === "alert") alert.current?.(e);
+                } else if (msg.event === "heartbeat") {
+                  setConnected(true);
+                }
+              } catch {
+                // Ignore malformed individual frame without dropping stream.
+              }
+            }
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      } catch (e) {
+        if (closed) return;
+        if (e instanceof ApiError && e.status === 401) {
+          closed = true;
+          clearTimers();
+          unauth.current?.(e.message);
+          return;
+        }
+      }
+      window.clearTimeout(watchdogTimer);
+      scheduleReconnect();
+    };
+
+    const { signal: initSignal, cleanup: initCleanup } = withTimeout(initCtrl.signal, DEFAULT_TIMEOUT_MS);
+    fetch("/api/events?limit=300", {
+      method: "GET",
+      headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: initSignal,
+    })
+      .then(async (r) => {
+        if (r.status === 401) {
+          const text = await r.text().catch(() => "");
+          const err = parseApiError(r.status, r.statusText, text);
+          closed = true;
+          unauth.current?.(err.message);
+          return null;
+        }
+        return r.ok ? (r.json() as Promise<HubEvent[]>) : null;
+      })
+      .then((list) => {
+        if (closed || !Array.isArray(list)) return;
+        newest = list[0]?.id ?? 0;
+        setEvents(list);
+      })
+      .catch(() => {})
+      .finally(() => {
+        initCleanup();
+        if (!closed) void openStream();
+      });
+
+    return () => {
+      closed = true;
+      clearTimers();
+      initCtrl.abort();
+      streamCtrl?.abort();
+    };
+  }, [token]);
+
+  return { state, events, connected };
+}
+
+/** A clock that re-renders its user every `ms`. */
+export function useNow(ms = 1000) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return now;
+}
+
+// ------------------------------------------------------------------ views of the state
+
+export const fmtTime = (iso: string) =>
+  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+export const fmtClock = (d: Date) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+export const levelTone = (l: Level): Tone => (l === "alert" ? "coral" : l === "warn" ? "ochre" : "ink");
+
+export function greeting(d = new Date()) {
+  const h = d.getHours();
+  return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+}
+
+/** What the AI person detection says right now: persons only from a fresh result. */
+export function aiView(s: HubState) {
+  const a = s.ai ?? { enabled: false, ready: false, active: false, ok: false, infer_ms: 0, persons: [], age_ms: -1 };
+  const fresh = a.ok && a.age_ms >= 0 && a.age_ms < 2500;
+  return { a, looking: a.ready && a.active && a.ok, persons: fresh ? a.persons ?? [] : [] };
+}
+
+export function doorView(s: HubState, now = Date.now()) {
+  const d = s.door;
+  const lockdown = d.lockdown === 1 || d.want_lockdown;
+  if (!d.known) {
+    return { state: "UNKNOWN", sub: "no telemetry from the Arduino", tone: "ink" as Tone, lockdown, open: false, pending: false };
+  }
+  const open = d.relay === 1;
+  let sub = `relay ${d.relay} · last trigger ${d.trigger}`;
+  if (d.pending) sub = `${d.pending.cmd} sent (${d.pending.source}${d.pending.user ? " · " + d.pending.user : ""}) — waiting for Arduino…`;
+  else if (d.last_scan && now - Date.parse(d.last_scan.at) < 8000) {
+    sub = d.last_scan.granted ? `RFID: ${d.last_scan.name} — access granted` : `RFID ${d.last_scan.tag} — access denied`;
+  }
+  if (lockdown && d.lockdown !== 1) sub += " · lockdown not yet confirmed";
+  const tone: Tone = lockdown && !open ? "coral" : open || d.pending ? "ochre" : "teal";
+  return { state: (open ? "UNLOCKED" : "LOCKED") + (lockdown ? " · LOCKDOWN" : ""), sub, tone, lockdown, open, pending: !!d.pending };
+}
+
+export function modeView(s: HubState) {
+  const sec = s.security;
+  const away = sec.mode === "AWAY";
+  const watch = s.ai?.ready ? "PIR + camera AI watching" : "PIR + camera watching";
+  const tone: Tone = sec.intruder ? "coral" : away ? (sec.armed ? "teal" : "ochre") : "ink";
+  return {
+    away,
+    state: away ? (sec.armed ? "ARMED" : "ARMING") : "HOME",
+    sub: away ? (sec.armed ? watch : `leave now · ${sec.arm_in_s}s`) : "intruder detection off",
+    tone,
+  };
+}
+
+/** The three status chips of the top bar: Arduino link, signatures, mode. */
+export function statusChips(s: HubState | null, connected: boolean): { key: string; text: string; tone: Tone }[] {
+  if (!s || !connected) return [{ key: "link", text: connected ? "connecting…" : "hub offline", tone: connected ? "ink" : "coral" }];
+  const l = s.link;
+  const link = l.online
+    ? { text: `Arduino online · seq ${l.seq}`, tone: "teal" as Tone }
+    : l.connected ? { text: "Arduino: no valid data", tone: "ochre" as Tone } : { text: "Arduino disconnected", tone: "coral" as Tone };
+  if (s.sim) link.text += " (sim)";
+  const rejected = l.stats.bad_sig + l.stats.replays;
+  const sec = s.security;
+  return [
+    { key: "link", ...link },
+    { key: "sig", text: `sig ${l.sig_mode} · ${rejected} rejected`, tone: l.sig_mode === "none" || rejected ? "ochre" : "teal" },
+    {
+      key: "mode",
+      text: sec.mode === "AWAY" ? (sec.armed ? "ARMED" : `ARMING ${sec.arm_in_s}s`) : "HOME",
+      tone: sec.mode === "AWAY" ? "coral" : "teal",
+    },
+  ];
+}
+
+export function homeSummary(s: HubState) {
+  if (s.banner) return s.banner.msg;
+  const d = doorView(s);
+  const m = modeView(s);
+  const parts = [
+    !s.door.known ? "Door state unknown" : d.lockdown ? "Lockdown on" : d.open ? "Door unlocked" : "Door locked",
+    m.away ? (s.security.armed ? "Armed" : `Arming · ${s.security.arm_in_s}s`) : "Home mode",
+  ];
+  if (s.sensors?.t != null) parts.push(`${s.sensors.t.toFixed(1)}°C inside`);
+  return parts.join(" · ");
+}
+
+export function applianceState(x: Appliance) {
+  if (x.inhibit) return "BLOCKED: " + x.inhibit;
+  if (!x.on) return "off";
+  switch (x.kind) {
+    case "ac": return x.active ? `${x.mode === "cool" ? "cooling" : x.mode} · ${Math.round(x.watts)} W` : "at setpoint · idle";
+    case "heater": return x.active ? `heating · ${Math.round(x.watts)} W` : "at setpoint · idle";
+    case "light": return `${x.level}% · ${x.watts.toFixed(1)} W`;
+    case "fan": return `speed ${x.level} · ${Math.round(x.watts)} W`;
+  }
+  return "on";
+}
