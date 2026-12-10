@@ -594,3 +594,15 @@ func TestUnconfiguredPINFailsClosed(t *testing.T) {
 		t.Fatalf("expected ErrPINNotConfigured for empty PIN, got %v", err)
 	}
 }
+
+// The dashboard shows the simulator controls only when the Arduino is simulated.
+func TestStateSaysWhenTheArduinoIsSimulated(t *testing.T) {
+	r := newRig(t)
+	if r.h.State().Sim {
+		t.Fatal("sim set with a real Arduino")
+	}
+	r.h.cfg.Sim = true
+	if !r.h.State().Sim {
+		t.Fatal("sim not set with the simulated Arduino")
+	}
+}

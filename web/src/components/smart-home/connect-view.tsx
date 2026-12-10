@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Eye, EyeOff, KeyRound, TriangleExclamationPoint } from "lucide-react";
+import { Eye, EyeOff, TriangleExclamationPoint } from "lucide-react";
 
 import { Panel } from "@/components/ui/glassy-dashboard";
 import { verifyToken, type HealthResponse } from "@/lib/hub";
@@ -43,7 +43,7 @@ export function ConnectView({
     <>
       <ViewHead
         title="Smart Home"
-        description="Authenticate with the hub Bearer token to open the live dashboard."
+        description="Authenticate with the hub Bearer token to open the live dashboard"
         actions={
           health ? (
             <Status tone={health.backend_ok ? "teal" : "coral"}>
@@ -63,11 +63,6 @@ export function ConnectView({
         <Panel
           title="Hub authentication"
           subtitle="Kept strictly in memory for this tab — never saved to browser storage or URLs"
-          action={
-            <span className="gd-list-icon sh-panel-icon" aria-hidden="true">
-              <KeyRound />
-            </span>
-          }
         >
           <form className="sh-connect-form" onSubmit={submit} autoComplete="off">
             <label className="sh-connect-label" htmlFor="sh-bearer-input">

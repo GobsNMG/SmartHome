@@ -11,7 +11,13 @@ func TestEmbeddedDistContainsDashboardAssets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FS(): %v", err)
 	}
-	for _, name := range []string{"index.html", "background.jpg", "favicon.svg"} {
+	for _, name := range []string{
+		"index.html",
+		"background.jpg",
+		"background-kiosk-light.jpg",
+		"background-kiosk-dark.jpg",
+		"favicon.svg",
+	} {
 		b, err := fs.ReadFile(fsys, name)
 		if err != nil || len(b) == 0 {
 			t.Fatalf("missing embedded asset %q: err=%v len=%d", name, err, len(b))

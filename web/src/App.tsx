@@ -16,6 +16,7 @@ import { AuthImg, Status, ViewHead } from "@/components/smart-home/parts";
 import { SecurityView } from "@/components/smart-home/security-view";
 import { UsersView } from "@/components/smart-home/users-view";
 import "@/components/smart-home/smart-home.css";
+import { useDragScroll } from "@/lib/drag-scroll";
 import {
   AuthTokenProvider, api, fetchHealth, fmtClock, fmtTime, setActiveToken, snapshotURL, statusChips, useHub, useNow,
   type HealthResponse, type HubEvent, type HubState,
@@ -43,6 +44,21 @@ function routeFromHash(): ViewId {
 
 type Theme = "light" | "dark";
 
+/** The hub's own 800x480 screen: the kiosk rules of smart-home.css. */
+const KIOSK = "(min-width: 761px) and (max-height: 620px)";
+
+function useMedia(query: string) {
+  const [match, setMatch] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const media = matchMedia(query);
+    const update = () => setMatch(media.matches);
+    media.addEventListener("change", update);
+    update();
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+  return match;
+}
+
 function initialTheme(): Theme {
   try {
     const saved = localStorage.getItem("sh-theme");
@@ -62,6 +78,8 @@ function initialTheme(): Theme {
  */
 export default function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme);
+  // The kiosk's touchscreen arrives as a mouse: a finger drag must scroll.
+  useDragScroll();
   const [token, setToken] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -131,7 +149,7 @@ export default function App() {
           <header className="gd-top sh-top">
             <div className="gd-brand">
               <span className="gd-logo" aria-hidden="true"><House /></span>
-              <div><strong>SMART HOME</strong><small>Raspberry Pi hub</small></div>
+              <div><strong>Smart Home</strong><small>Raspberry Pi hub</small></div>
             </div>
             <div className="sh-chips" role="status" aria-label="Hub status">
               <Status tone={health?.backend_ok ? "teal" : "ink"}>
@@ -194,7 +212,9 @@ function SmartHome({
   const [alerts, setAlerts] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const reduced = useNavigationReducedMotion(true);
+  // On the Pi's own screen a view opens at once: animating it costs more than it gives.
+  const kiosk = useMedia(KIOSK);
+  const reduced = useNavigationReducedMotion(!kiosk);
   const ready = !!state;
 
   const select = (next: ViewId) => {
@@ -220,7 +240,10 @@ function SmartHome({
   useGSAP(() => {
     const items = content.current?.querySelectorAll("[data-gd-enter]");
     if (reduced || !items?.length) return;
-    gsap.from(items, { y: 14, opacity: 0, stagger: 0.04, duration: 0.42, ease: "power3.out", clearProps: "transform,opacity" });
+    // power4.out is the dashboard's one curve, cubic-bezier(.22, 1, .36, 1); the stagger stays under a quarter second.
+    gsap.from(items, {
+      y: 8, opacity: 0, stagger: Math.min(0.04, 0.24 / items.length), duration: 0.4, ease: "power4.out", clearProps: "transform,opacity",
+    });
   }, { scope: content, dependencies: [view, ready, reduced], revertOnUpdate: true });
 
   const online = connected && !!state?.link.online;
@@ -233,10 +256,10 @@ function SmartHome({
         <header className="gd-top sh-top">
           <div className="gd-brand">
             <span className="gd-logo" aria-hidden="true"><House /></span>
-            <div><strong>SMART HOME</strong><small>{state?.sim ? "Simulator" : "Raspberry Pi hub"}</small></div>
+            <div><strong>Smart Home</strong><small>{state?.sim ? "Simulator" : "Raspberry Pi hub"}</small></div>
           </div>
           <div className="sh-chips" role="status" aria-label="Hub status">
-            {statusChips(state, connected).map((c) => <Status key={c.key} tone={c.tone}>{c.text}</Status>)}
+            {statusChips(state, connected).map((c) => <Status key={c.key} tone={c.tone} tick={c.tick}>{c.text}</Status>)}
           </div>
           <div className="gd-top-actions">
             <Clock />
@@ -310,7 +333,7 @@ function AlertsDialog({ events, close, openLog }: { events: HubEvent[]; close: (
             <div><strong>{e.msg}</strong><small>{fmtTime(e.time)} · {e.kind}{e.snapshot ? " · snapshot" : ""}</small></div>
           </button>
         ))}
-        {list.length === 0 && <p className="gd-empty">No alerts. All quiet.</p>}
+        {list.length === 0 && <p className="gd-empty">No alerts</p>}
       </div>
       <button type="button" className="gd-secondary sh-dialog-action" onClick={openLog}>
         <ScrollText aria-hidden="true" />Open the activity log
@@ -319,7 +342,7 @@ function AlertsDialog({ events, close, openLog }: { events: HubEvent[]; close: (
   );
 }
 
-const ALARM_TITLES: Record<string, string> = { gas: "GAS EMERGENCY", heat: "HIGH TEMPERATURE" };
+const ALARM_TITLES: Record<string, string> = { gas: "Gas emergency", heat: "High temperature" };
 
 /**
  * Full-screen alarm. A modal <dialog> opened last sits above everything,
@@ -348,7 +371,7 @@ function AlarmBanner({ banner }: { banner: HubState["banner"] }) {
       {banner && (
         <section className="gd-dialog-inner">
           <span className="sh-alarm-icon" aria-hidden="true"><Icon /></span>
-          <h2 id="sh-alarm-title">{ALARM_TITLES[banner.kind] ?? "SECURITY ALERT"}</h2>
+          <h2 id="sh-alarm-title">{ALARM_TITLES[banner.kind] ?? "Security alert"}</h2>
           <p className="sh-alarm-msg">{banner.msg}</p>
           {banner.snapshot && <AuthImg className="sh-alarm-snap" path={snapshotURL(banner.snapshot)} alt="Camera snapshot" />}
           <button type="button" className="gd-primary sh-ack" onClick={() => run(() => api("/api/security/ack"))}>Acknowledge</button>
