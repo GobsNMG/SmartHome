@@ -1,0 +1,479 @@
+package api
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"smarthome/internal/camera"
+	"smarthome/internal/events"
+	"smarthome/internal/hub"
+	"smarthome/internal/monitor"
+	"smarthome/internal/serial"
+)
+
+const (
+	maxJSONBodyBytes   = 16 << 10
+	jsonWriteDeadline  = 15 * time.Second
+	snapshotViewerTTL  = 5 * time.Second
+	sseHeartbeatPeriod = 15 * time.Second
+)
+
+// ServerConfig configures the Phase 3 core HTTP/SSE server.
+// Full multi-user authentication, RBAC, kiosk session cookies, and SQLite
+// history/alerts are introduced in Phases 4-6; in Phase 3 every protected route
+// enforces Authorization: Bearer <token> with NO loopback bypass and NO URL
+// query token support.
+type ServerConfig struct {
+	Home        *hub.Home
+	Events      *events.EventLog
+	SSE         *SSEHub
+	Cam         *camera.Camera
+	Sim         *serial.SimArduino
+	Monitor     *monitor.Collector
+	SerialPort  string
+	SnapDir     string
+	BearerToken string
+	MaxMJPEG    int
+}
+
+type Server struct {
+	home        *hub.Home
+	events      *events.EventLog
+	sse         *SSEHub
+	cam         *camera.Camera
+	sim         *serial.SimArduino
+	mon         *monitor.Collector
+	serialPort  string
+	snapDir     string
+	bearerToken string
+	maxMJPEG    int32
+	mjpegActive atomic.Int32
+}
+
+func NewServer(cfg ServerConfig) *Server {
+	maxMJPEG := cfg.MaxMJPEG
+	if maxMJPEG < 1 {
+		maxMJPEG = 4
+	}
+	sse := cfg.SSE
+	if sse == nil {
+		sse = NewSSEHub(20)
+	}
+	return &Server{
+		home:        cfg.Home,
+		events:      cfg.Events,
+		sse:         sse,
+		cam:         cfg.Cam,
+		sim:         cfg.Sim,
+		mon:         cfg.Monitor,
+		serialPort:  cfg.SerialPort,
+		snapDir:     filepath.Clean(cfg.SnapDir),
+		bearerToken: cfg.BearerToken,
+		maxMJPEG:    int32(maxMJPEG),
+	}
+}
+
+// NewHTTPServer builds an *http.Server with safe timeouts that do not kill
+// long-lived SSE or MJPEG streams (per-route write deadlines are applied via
+// http.ResponseController).
+func NewHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
+// StatePayload wraps hub.State with live Raspberry Pi / backend diagnostics.
+type StatePayload struct {
+	hub.State
+	System *monitor.Snapshot `json:"system,omitempty"`
+}
+
+// BuildState produces the unified state payload shared by GET /api/state and
+// SSE state pushes.
+func (s *Server) BuildState() StatePayload {
+	st := s.home.State()
+	payload := StatePayload{State: st}
+	if s.mon != nil {
+		port := s.serialPort
+		if st.Sim {
+			port = "sim"
+		}
+		snap := s.mon.Collect(s.sse.Count(), int(s.mjpegActive.Load()), monitor.SerialStatus{
+			Connected: st.Link.Connected,
+			Online:    st.Link.Online,
+			Port:      port,
+			SigMode:   st.Link.SigMode,
+			Seq:       st.Link.Seq,
+		})
+		payload.System = &snap
+	}
+	return payload
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Public minimal health endpoint (no secrets, no sensitive internals).
+	mux.HandleFunc("GET /api/health", s.withJSONDeadline(s.health))
+
+	// Monitoring endpoints (Bearer-authenticated; no loopback bypass).
+	mux.HandleFunc("GET /api/state", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.BuildState())
+	}))
+	mux.HandleFunc("GET /api/stream", s.stream)
+	mux.HandleFunc("GET /api/events", s.withJSONDeadline(s.listEvents(false)))
+	mux.HandleFunc("GET /api/alerts", s.withJSONDeadline(s.listEvents(true)))
+
+	// Camera & snapshot endpoints (Bearer-authenticated; no ?token= in URL).
+	mux.HandleFunc("GET /api/camera.mjpg", s.mjpeg)
+	mux.HandleFunc("GET /api/camera.jpg", s.withJSONDeadline(s.cameraJPEG))
+	mux.HandleFunc("GET /api/snapshots/{name}", s.withJSONDeadline(s.snapshot))
+
+	// Local control endpoints migrated from HackAtlonACIEE (Bearer + X-Smarthome: 1;
+	// RBAC kiosk/admin separation will be enforced in Phase 5).
+	mux.HandleFunc("POST /api/door/unlock", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.UnlockDoor(who(r), b.Ms) })))
+	mux.HandleFunc("POST /api/door/lock", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.LockDoor(who(r)) })))
+	mux.HandleFunc("POST /api/security/arm", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.Arm(who(r)) })))
+	mux.HandleFunc("POST /api/security/disarm", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.Disarm(b.PIN, who(r)) })))
+	mux.HandleFunc("POST /api/security/lockdown", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.SetLockdown(b.On, b.PIN, who(r)) })))
+	mux.HandleFunc("POST /api/security/ack", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { s.home.Acknowledge(who(r)); return nil })))
+	mux.HandleFunc("POST /api/security/test", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
+		var b body
+		if !readBody(w, r, &b) {
+			return
+		}
+		verdict, err := s.home.SecurityTest(b.Kind)
+		if err != nil {
+			writeError(w, http.StatusConflict, "conflict", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"verdict": verdict})
+	}))
+
+	mux.HandleFunc("POST /api/appliances/{id}", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
+		var p hub.AppliancePatch
+		if !readBody(w, r, &p) {
+			return
+		}
+		if err := s.home.SetAppliance(r.PathValue("id"), p, who(r)); err != nil {
+			writeError(w, http.StatusConflict, "conflict", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+
+	mux.HandleFunc("POST /api/users/enroll", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.StartEnroll(b.Name, b.PIN) })))
+	mux.HandleFunc("POST /api/users/enroll/cancel", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { s.home.CancelEnroll(); return nil })))
+	mux.HandleFunc("POST /api/users/{id}/delete", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.DeleteUser(r.PathValue("id"), b.PIN) })))
+	mux.HandleFunc("POST /api/users/{id}/enable", s.withJSONDeadline(s.act(func(r *http.Request, b body) error {
+		return s.home.SetUserEnabled(r.PathValue("id"), b.On, b.PIN)
+	})))
+
+	mux.HandleFunc("POST /api/sim/{kind}", s.withJSONDeadline(s.act(func(r *http.Request, b body) error {
+		if s.sim == nil {
+			return errors.New("simulator not enabled (start with -sim)")
+		}
+		arg := b.Tag
+		if r.PathValue("kind") == "gas" {
+			arg = map[bool]string{true: "on", false: "off"}[b.On]
+		}
+		return s.sim.Inject(r.PathValue("kind"), arg)
+	})))
+
+	return s.secure(mux)
+}
+
+var snapName = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}\.[0-9]{3}-[a-z-]+\.jpg$`)
+
+type body struct {
+	Ms   int    `json:"ms,omitempty"`
+	PIN  string `json:"pin,omitempty"`
+	On   bool   `json:"on,omitempty"`
+	Name string `json:"name,omitempty"`
+	Kind string `json:"kind,omitempty"`
+	Tag  string `json:"tag,omitempty"`
+}
+
+type apiErrorEnvelope struct {
+	Error apiError `json:"error"`
+}
+
+type apiError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, apiErrorEnvelope{Error: apiError{Code: code, Message: msg}})
+}
+
+func (s *Server) withJSONDeadline(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(jsonWriteDeadline))
+		next(w, r)
+	}
+}
+
+func (s *Server) act(fn func(*http.Request, body) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var b body
+		if !readBody(w, r, &b) {
+			return
+		}
+		if err := fn(r, b); err != nil {
+			writeError(w, http.StatusConflict, "conflict", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}
+}
+
+func readBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 16 KiB limit")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func who(r *http.Request) string {
+	return "api (" + clientIP(r) + ")"
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	st := s.home.State()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "ok",
+		"backend_ok":       true,
+		"serial_connected": st.Link.Connected,
+		"serial_online":    st.Link.Online,
+		"timestamp":        time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) listEvents(alerts bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > events.MaxQueryLimit {
+			limit = 100
+		}
+		writeJSON(w, http.StatusOK, s.events.Query(since, limit, r.URL.Query().Get("kind"), alerts))
+	}
+}
+
+func (s *Server) cameraJPEG(w http.ResponseWriter, r *http.Request) {
+	if s.cam == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "camera disabled")
+		return
+	}
+	if s.cam.TouchViewer(snapshotViewerTTL) {
+		s.home.PokeAI()
+	}
+	f, _ := s.cam.Latest()
+	if f == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "no camera frame")
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(f)
+}
+
+func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !snapName.MatchString(name) || s.snapDir == "" {
+		writeError(w, http.StatusNotFound, "not_found", "snapshot not found")
+		return
+	}
+	target := filepath.Clean(filepath.Join(s.snapDir, name))
+	if filepath.Dir(target) != s.snapDir {
+		writeError(w, http.StatusNotFound, "not_found", "snapshot not found")
+		return
+	}
+	info, err := os.Stat(target)
+	if err != nil || info.IsDir() {
+		writeError(w, http.StatusNotFound, "not_found", "snapshot not found")
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	http.ServeFile(w, r, target)
+}
+
+// stream sends hello, state, event, and heartbeat messages over SSE.
+func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "internal_error", "streaming unsupported")
+		return
+	}
+	c, ok := s.sse.Add()
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "too many concurrent SSE streams")
+		return
+	}
+	defer s.sse.Remove(c)
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	st := s.BuildState()
+	helloB, _ := json.Marshal(map[string]any{
+		"server_time": time.Now().UTC().Format(time.RFC3339),
+		"sim":         st.Sim,
+	})
+	stateB, _ := json.Marshal(st)
+	if _, err := fmt.Fprintf(w, "retry: 2000\nevent: hello\ndata: %s\n\nevent: state\ndata: %s\n\n", helloB, stateB); err != nil {
+		return
+	}
+	fl.Flush()
+
+	ping := time.NewTicker(sseHeartbeatPeriod)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case msg := <-c:
+			if _, err := w.Write(msg); err != nil {
+				return
+			}
+		case now := <-ping.C:
+			hb, _ := json.Marshal(map[string]string{"ts": now.UTC().Format(time.RFC3339)})
+			if _, err := fmt.Fprintf(w, "event: heartbeat\ndata: %s\n\n", hb); err != nil {
+				return
+			}
+		}
+		fl.Flush()
+	}
+}
+
+// mjpeg serves the live camera as multipart/x-mixed-replace with a hard cap on
+// concurrent streams.
+func (s *Server) mjpeg(w http.ResponseWriter, r *http.Request) {
+	if s.cam == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "camera disabled")
+		return
+	}
+	if !s.acquireMJPEG() {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "too many concurrent camera streams")
+		return
+	}
+	defer s.mjpegActive.Add(-1)
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	defer s.cam.Watch()()
+	fl, _ := w.(http.Flusher)
+
+	for {
+		frame, next := s.cam.Latest()
+		if frame != nil {
+			if _, err := fmt.Fprintf(w, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(frame)); err != nil {
+				return
+			}
+			if _, err := w.Write(append(frame, '\r', '\n')); err != nil {
+				return
+			}
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-next:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (s *Server) acquireMJPEG() bool {
+	for {
+		cur := s.mjpegActive.Load()
+		if cur >= s.maxMJPEG {
+			return false
+		}
+		if s.mjpegActive.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+// secure enforces baseline security headers, strict Bearer authentication
+// without any loopback bypass or query-string token support, and CSRF guard on
+// mutating requests.
+func (s *Server) secure(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+
+		// Only GET /api/health is public; every other /api/* route requires
+		// Authorization: Bearer <token> regardless of source IP (no loopback bypass).
+		if r.URL.Path != "/api/health" || r.Method != http.MethodGet {
+			authHdr := r.Header.Get("Authorization")
+			tok, hasBearer := strings.CutPrefix(authHdr, "Bearer ")
+			if s.bearerToken == "" || !hasBearer || subtle.ConstantTimeCompare([]byte(tok), []byte(s.bearerToken)) != 1 {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "valid Authorization: Bearer token required")
+				return
+			}
+		}
+
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Smarthome") != "1" {
+			writeError(w, http.StatusForbidden, "forbidden", "missing X-Smarthome header")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

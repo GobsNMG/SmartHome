@@ -1,0 +1,281 @@
+package config
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+)
+
+const (
+	EnvDevelopment = "development"
+	EnvTest        = "test"
+	EnvProduction  = "production"
+)
+
+// Known insecure placeholder/default values that must never be accepted in production.
+var insecureSigKeys = map[string]bool{
+	"change_me_rc522_secret": true,
+	"change_me":              true,
+	"secret":                 true,
+	"test-secret":            true,
+	"default":                true,
+}
+
+var insecurePINs = map[string]bool{
+	"1234":   true,
+	"0000":   true,
+	"1111":   true,
+	"123456": true,
+	"9999":   true,
+}
+
+// Config holds all runtime settings for the SmartHome Go backend.
+// Secret fields (SigKey, PIN, APIToken) are read exclusively from environment
+// variables and are never serialized into RedactedSummary / String output.
+type Config struct {
+	Env        string
+	Addr       string
+	SerialPort string
+	Baud       int
+	Sim        bool
+	DataDir    string
+
+	SigMode string
+	SigKey  string
+
+	PIN      string
+	APIToken string
+
+	UnlockMs       int
+	ExitDelay      time.Duration
+	GasAlarmBelow  int
+	TempAlarmAbove float64
+	RFIDAuthority  string
+
+	CameraEnabled   bool
+	CamWidth        int
+	CamHeight       int
+	CamFPS          int
+	MotionThreshold float64
+
+	PersonModel     string
+	PersonThreshold float64
+	AIThreads       int
+
+	MaxSSEClients int
+	MaxMJPEG      int
+}
+
+// Defaults returns safe non-secret defaults matching hardware thresholds.
+// No default PIN, API token, or signature secret is populated.
+func Defaults() Config {
+	return Config{
+		Env:             EnvDevelopment,
+		Addr:            "127.0.0.1:8080",
+		SerialPort:      "auto",
+		Baud:            115200,
+		Sim:             false,
+		DataDir:         "data",
+		SigMode:         "fnv16",
+		UnlockMs:        5000,
+		ExitDelay:       15 * time.Second,
+		GasAlarmBelow:   100, // MQ sensor inverted: alarm below 100
+		TempAlarmAbove:  40,  // Fire alarm at >= 40°C
+		RFIDAuthority:   "pi",
+		CameraEnabled:   true,
+		CamWidth:        640,
+		CamHeight:       480,
+		CamFPS:          10,
+		MotionThreshold: 0.03,
+		PersonModel:     "ai/yolox_nano.onnx",
+		PersonThreshold: 0.5,
+		AIThreads:       2,
+		MaxSSEClients:   20,
+		MaxMJPEG:        4,
+	}
+}
+
+// Load parses command-line flags and environment variables using getenv,
+// applies environment-specific defaults, and validates the resulting config.
+// Secrets are read exclusively from environment variables (never CLI flags).
+func Load(args []string, getenv func(string) string) (Config, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	cfg := Defaults()
+	if v := strings.TrimSpace(getenv("SMARTHOME_ENV")); v != "" {
+		cfg.Env = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_ADDR")); v != "" {
+		cfg.Addr = v
+	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_SERIAL")); v != "" {
+		cfg.SerialPort = v
+	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_DATA_DIR")); v != "" {
+		cfg.DataDir = v
+	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_SIG_MODE")); v != "" {
+		cfg.SigMode = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_PERSON_MODEL")); v != "" {
+		cfg.PersonModel = v
+	}
+
+	fs := flag.NewFlagSet("smarthome", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&cfg.Env, "env", cfg.Env, "runtime environment: development, test, production")
+	fs.StringVar(&cfg.Addr, "addr", cfg.Addr, "HTTP listen address (default 127.0.0.1:8080)")
+	fs.StringVar(&cfg.SerialPort, "serial", cfg.SerialPort, `Arduino serial port, or "auto"`)
+	fs.IntVar(&cfg.Baud, "baud", cfg.Baud, "serial baud rate")
+	fs.BoolVar(&cfg.Sim, "sim", cfg.Sim, "simulate the Arduino (non-production only)")
+	fs.StringVar(&cfg.DataDir, "data", cfg.DataDir, "directory for runtime state, event log and snapshots")
+	fs.StringVar(&cfg.SigMode, "sig", cfg.SigMode, "telemetry signature mode: fnv16, hmac, hmac-sha256, or none (dev/test only)")
+	fs.IntVar(&cfg.UnlockMs, "unlock-ms", cfg.UnlockMs, "how long UNLOCK keeps the door open")
+	fs.DurationVar(&cfg.ExitDelay, "exit-delay", cfg.ExitDelay, "time to leave after arming AWAY mode")
+	fs.IntVar(&cfg.GasAlarmBelow, "gas-alarm-below", cfg.GasAlarmBelow, "raw gas reading below which gas alarm triggers (0 = trigger only)")
+	fs.Float64Var(&cfg.TempAlarmAbove, "temp-alarm-above", cfg.TempAlarmAbove, "fire alarm temperature threshold in °C (0 = off)")
+	fs.StringVar(&cfg.RFIDAuthority, "rfid-authority", cfg.RFIDAuthority, `"pi" or "arduino"`)
+	fs.BoolVar(&cfg.CameraEnabled, "camera", cfg.CameraEnabled, "enable the Pi camera")
+	fs.IntVar(&cfg.CamWidth, "cam-width", cfg.CamWidth, "camera width")
+	fs.IntVar(&cfg.CamHeight, "cam-height", cfg.CamHeight, "camera height")
+	fs.IntVar(&cfg.CamFPS, "cam-fps", cfg.CamFPS, "camera frame rate")
+	fs.Float64Var(&cfg.MotionThreshold, "motion-threshold", cfg.MotionThreshold, "fraction of grid cells changed to count as motion")
+	fs.StringVar(&cfg.PersonModel, "person-model", cfg.PersonModel, `path to YOLOX ONNX model ("" = off)`)
+	fs.Float64Var(&cfg.PersonThreshold, "person-threshold", cfg.PersonThreshold, "AI confidence threshold (0-1)")
+	fs.IntVar(&cfg.AIThreads, "ai-threads", cfg.AIThreads, "CPU cores AI detection may use")
+	fs.IntVar(&cfg.MaxSSEClients, "max-sse", cfg.MaxSSEClients, "maximum simultaneous SSE connections")
+	fs.IntVar(&cfg.MaxMJPEG, "max-mjpeg", cfg.MaxMJPEG, "maximum simultaneous MJPEG camera streams")
+
+	if err := fs.Parse(args); err != nil {
+		return Config{}, err
+	}
+
+	cfg.Env = strings.ToLower(strings.TrimSpace(cfg.Env))
+	cfg.SigMode = strings.ToLower(strings.TrimSpace(cfg.SigMode))
+	cfg.RFIDAuthority = strings.ToLower(strings.TrimSpace(cfg.RFIDAuthority))
+
+	// Secrets come strictly from environment variables.
+	cfg.SigKey = strings.TrimSpace(getenv("SMARTHOME_SIG_KEY"))
+	cfg.PIN = strings.TrimSpace(getenv("SMARTHOME_PIN"))
+	cfg.APIToken = strings.TrimSpace(getenv("SMARTHOME_API_TOKEN"))
+
+	// In non-production simulator mode, generate an ephemeral per-process
+	// signature key in memory if SMARTHOME_SIG_KEY was not supplied, avoiding
+	// any hardcoded secret while letting local simulator runs work safely.
+	if cfg.Sim && cfg.Env != EnvProduction && cfg.SigMode != "none" && cfg.SigKey == "" {
+		k, err := randomHex(16)
+		if err != nil {
+			return Config{}, fmt.Errorf("generate ephemeral simulator signature key: %w", err)
+		}
+		cfg.SigKey = k
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// Validate enforces fail-fast configuration checks.
+func (c Config) Validate() error {
+	switch c.Env {
+	case EnvDevelopment, EnvTest, EnvProduction:
+	default:
+		return fmt.Errorf("invalid SMARTHOME_ENV %q (must be development, test, or production)", c.Env)
+	}
+	if strings.TrimSpace(c.Addr) == "" {
+		return errors.New("addr must not be empty")
+	}
+	if c.Baud <= 0 {
+		return fmt.Errorf("invalid baud rate %d", c.Baud)
+	}
+	if strings.TrimSpace(c.DataDir) == "" {
+		return errors.New("data directory must not be empty")
+	}
+	switch c.SigMode {
+	case "fnv16", "hmac", "hmac-sha256", "none":
+	default:
+		return fmt.Errorf("invalid sig mode %q (fnv16, hmac, hmac-sha256, none)", c.SigMode)
+	}
+	if c.RFIDAuthority != "pi" && c.RFIDAuthority != "arduino" {
+		return fmt.Errorf("invalid rfid-authority %q (pi or arduino)", c.RFIDAuthority)
+	}
+	if c.UnlockMs < 1000 || c.UnlockMs > 15000 {
+		return fmt.Errorf("unlock-ms must be 1000-15000, got %d", c.UnlockMs)
+	}
+	if c.ExitDelay < 0 {
+		return errors.New("exit-delay must not be negative")
+	}
+	if c.GasAlarmBelow < 0 || c.GasAlarmBelow > 4095 {
+		return fmt.Errorf("gas-alarm-below must be 0-4095, got %d", c.GasAlarmBelow)
+	}
+	if c.TempAlarmAbove < 0 || c.TempAlarmAbove > 85 {
+		return fmt.Errorf("temp-alarm-above must be 0-85, got %v", c.TempAlarmAbove)
+	}
+	if c.MaxSSEClients < 1 {
+		return errors.New("max-sse must be >= 1")
+	}
+	if c.MaxMJPEG < 1 {
+		return errors.New("max-mjpeg must be >= 1")
+	}
+	if c.SigMode != "none" && c.SigKey == "" {
+		return errors.New("SMARTHOME_SIG_KEY is required when signature mode is not none")
+	}
+	if (c.SigMode == "hmac" || c.SigMode == "hmac-sha256") && len(c.SigKey) < 8 {
+		return errors.New("SMARTHOME_SIG_KEY must be at least 8 characters for hmac modes")
+	}
+	if len(c.APIToken) < 32 {
+		return errors.New("SMARTHOME_API_TOKEN is required and must be at least 32 characters (no default token)")
+	}
+
+	if c.Env == EnvProduction {
+		if c.Sim {
+			return errors.New("simulator (-sim) cannot be enabled in production")
+		}
+		if c.SigMode == "none" {
+			return errors.New("sig mode 'none' is forbidden in production")
+		}
+		if insecureSigKeys[strings.ToLower(c.SigKey)] || len(c.SigKey) < 12 {
+			return errors.New("SMARTHOME_SIG_KEY is weak or uses a known placeholder; set a unique secret (>=12 chars) for production")
+		}
+		if c.PIN == "" || len(c.PIN) < 6 || insecurePINs[c.PIN] {
+			return errors.New("SMARTHOME_PIN is required in production, must be >= 6 characters, and must not use a known default PIN")
+		}
+	}
+	return nil
+}
+
+// RedactedSummary returns a log-safe summary containing zero secret values.
+func (c Config) RedactedSummary() string {
+	return fmt.Sprintf(
+		"env=%s addr=%s sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d",
+		c.Env, c.Addr, c.Sim, c.SerialPort, c.Baud, c.SigMode,
+		secretState(c.SigKey), secretState(c.PIN), secretState(c.APIToken),
+		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG,
+	)
+}
+
+// String implements fmt.Stringer with redaction so accidental %v/%s logging never exposes secrets.
+func (c Config) String() string { return c.RedactedSummary() }
+
+func secretState(v string) string {
+	if v == "" {
+		return "unset"
+	}
+	return "[REDACTED]"
+}
+
+func randomHex(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
