@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Smart home kiosk
+Comment=The SmartHome dashboard, full screen on the Pi's touchscreen
+Exec=/opt/smarthome/bin/kiosk.sh
+X-GNOME-Autostart-enabled=true
