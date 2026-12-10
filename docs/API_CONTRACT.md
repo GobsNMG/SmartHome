@@ -1,0 +1,466 @@
+# Contract API Unic (`API_CONTRACT.md`)
+
+> **STARE CONTRACT:** Țintă arhitecturală (Faza 2). Endpoint-urile de mai jos **NU sunt încă implementate în `SmartHome` Go** — ele vor fi implementate și verificate prin teste automate în Fazele 3–6, apoi integrate în `SmarHomeApp/mobile` în Faza 7.
+
+---
+
+## 1. Convenții Generale
+
+- **Transport:**
+  - Producție (LAN / WireGuard VPN): **HTTPS** prin reverse proxy local pe Raspberry Pi 4 → backend Go pe `127.0.0.1:8080`.
+  - Dezvoltare (Android Emulator): `http://10.0.2.2:8080` prin tunel SSH local (tot cu autentificare obligatorie!).
+- **Format:** `application/json; charset=utf-8`, timestamp-uri **ISO-8601 UTC** (`RFC3339` / `2026-12-10T10:15:30Z`).
+- **Dimensiune maximă request body:** `16 KiB` pe toate rutele JSON (răspuns `413 Payload Too Large` la depășire; câmpuri necunoscute respinse cu `400`).
+- **Timeouts:**
+  - Rute JSON standard: `ReadHeaderTimeout: 5s`, `ReadTimeout: 10s`, `WriteTimeout: 15s`, `IdleTimeout: 60s`.
+  - Rute streaming (`GET /api/stream`, `GET /api/camera.mjpg`): fără `WriteTimeout` global (gestionate prin `http.ResponseController` + context cancellation + heartbeat periodic `15s`).
+- **Security Headers obligatorii pe toate răspunsurile:**
+  - `X-Content-Type-Options: nosniff`
+  - `X-Frame-Options: DENY`
+  - `Referrer-Policy: no-referrer`
+  - `Cache-Control: no-store` (pe `/api/*`)
+  - `Content-Security-Policy` strict pe interfața `web/`.
+
+### 1.1 Format Standard de Eroare
+
+Toate erorile `4xx`/`5xx` returnează același envelope JSON (fără stack trace-uri sau secrete interne):
+
+```json
+{
+  "error": {
+    "code": "unauthorized",
+    "message": "Authentication required or token expired.",
+    "details": null
+  }
+}
+```
+
+Coduri HTTP standardizate:
+- `400 Bad Request` (`invalid_request`) — JSON invalid, câmpuri necunoscute, parametri query invalizi.
+- `401 Unauthorized` (`unauthorized`, `token_expired`, `token_revoked`) — credențiale invalide sau lipsă token.
+- `403 Forbidden` (`forbidden`) — rol insuficient sau lipsă header CSRF pentru sesiuni cookie.
+- `404 Not Found` (`not_found`) — resursă inexistentă (alertă, snapshot).
+- `409 Conflict` (`conflict`) — stare hardware/business incompatibilă (ex. operație blocată în lockdown).
+- `413 Payload Too Large` (`payload_too_large`) — body peste limita admisă.
+- `429 Too Many Requests` (`rate_limited`) — rată depășită (include header `Retry-After`).
+- `503 Service Unavailable` (`service_unavailable`) — cameră indisponibilă / fără frame-uri, limită stream-uri atinsă.
+
+---
+
+## 2. Autentificare, Roluri și Permisiuni
+
+### 2.1 Mecanisme de Autentificare
+1. **Aplicația Mobilă & Clienți API (`Authorization: Bearer <access_token>`):**
+   - `access_token`: JWT `HS256` (cheie 256-bit din env) cu `sub` (user ID), `usr` (username), `role`, `sid` (session ID), `jti`, `iat`, `exp` (**TTL: 15 minute**).
+   - `refresh_token`: token opac 256-bit (stocat ca hash SHA-256 în SQLite `auth_sessions`, **TTL: 7 zile**), cu **rotație obligatorie** la fiecare `/api/auth/refresh` și revocare la reuse-detection sau `/api/auth/logout`.
+2. **Interfața Locală Kiosk (Browser Chromium pe Raspberry Pi):**
+   - **NU** folosește loopback bypass.
+   - `kiosk.sh` citește un bootstrap token local (`0600`, rotit la pornirea serviciului) și apelează `POST /api/auth/kiosk-session`, primind un cookie `HttpOnly; SameSite=Strict; Path=/api` asociat rolului `kiosk`.
+   - Toate mutațiile prin cookie necesită în plus header-ul `X-Smarthome: 1` (protecție CSRF).
+3. **Media / Imagini (fără Bearer token în URL):**
+   - **Mobil (React Native):** `<Image source={{ uri, headers: { Authorization: "Bearer <access_token>" } }} />` → **zero tokenuri în URL**.
+   - **Browser Kiosk:** cookie-ul `HttpOnly` de sesiune este trimis automat de Chromium pe același origin → **zero tokenuri în URL**.
+   - **Fallback punctual (doar dacă un client media nu poate seta headere/cookie):** `POST /api/auth/media-ticket` emite un ticket opac de unică folosință / TTL `30s` cu scope strict `camera:read` (niciodată tokenul principal), mascat din toate logurile HTTP.
+
+### 2.2 Matrice Roluri (RBAC)
+
+| Rol | Destinatari | Permisiuni |
+|---|---|---|
+| `viewer` | **Aplicația mobilă (monitorizare)** | Citire `/api/state`, `/api/stream`, `/api/alerts`, `/api/events`, `/api/history`, `/api/camera.*`, `/api/snapshots/{name}`, `/api/auth/me`, plus acțiuni de monitorizare alerte (`read`, `resolve`, `read-all`). **Fără** acces la control ușă, lockdown, electrocasnice sau administrare utilizatori. |
+| `kiosk` | **Dashboard local Raspberry Pi** | Toate permisiunile `viewer` + operațiile locale ale panoului fizic de perete (cu PIN suplimentar pentru disarm, eliberare lockdown și management tag-uri RFID). |
+| `admin` | **Administrare sistem** | Toate permisiunile + management utilizatori API și configurații runtime permise. |
+
+---
+
+## 3. Specificația Rutelor API
+
+### 3.1 Sănătate Sistem
+
+#### `GET /api/health`
+- **Auth:** Public (răspuns minim, fără informații sensibile sau versiuni interne detaliate).
+- **Rate limit:** 30 req/min per IP.
+- **Răspuns `200 OK`** (sau `503 Service Unavailable` dacă SQLite e indisponibil):
+```json
+{
+  "status": "ok",
+  "database_ok": true,
+  "timestamp": "2026-12-10T10:15:30Z"
+}
+```
+
+---
+
+### 3.2 Autentificare și Sesiune
+
+#### `POST /api/auth/login`
+- **Auth:** Public.
+- **Rate limit:** 5 încercări eșuate / 5 minute per IP + lockout cont `15 min` după 5 eșecuri consecutive.
+- **Request:**
+```json
+{
+  "username": "monitor",
+  "password": "********",
+  "device_name": "Pixel 8 Pro"
+}
+```
+- **Răspuns `200 OK`:**
+```json
+{
+  "access_token": "<jwt>",
+  "refresh_token": "<opaque-token>",
+  "token_type": "Bearer",
+  "expires_in": 900,
+  "user": {
+    "id": "usr_01",
+    "username": "monitor",
+    "role": "viewer"
+  }
+}
+```
+- **Erori:** `400`, `401` (mesaj generic `"Invalid credentials"` fără enumerare de user), `429`.
+
+#### `POST /api/auth/refresh`
+- **Auth:** Public (necesită `refresh_token` valid în body).
+- **Rate limit:** 20 req/min per IP.
+- **Request:**
+```json
+{
+  "refresh_token": "<opaque-token>"
+}
+```
+- **Răspuns `200 OK`:** Identic cu `/api/auth/login` (noul `refresh_token` invalidează pe cel anterior; reutilizarea unui token rotit revocă întreaga sesiune și loghează alertă de audit).
+- **Erori:** `400`, `401`, `429`.
+
+#### `POST /api/auth/logout`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Request (opțional):** `{"refresh_token": "<opaque-token>"}` (revocă sesiunea curentă din `sid` al tokenului + adaugă `jti` în lista de revocare până la expirare).
+- **Răspuns `200 OK`:** `{"ok": true}`
+
+#### `GET /api/auth/me`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Răspuns `200 OK`:**
+```json
+{
+  "id": "usr_01",
+  "username": "monitor",
+  "role": "viewer",
+  "session_id": "ses_abc123",
+  "last_login_at": "2026-12-10T10:00:00Z"
+}
+```
+
+#### `POST /api/auth/media-ticket`
+- **Auth:** Bearer (`viewer` / `kiosk` / `admin`).
+- **Scop:** Emite un ticket efemer `30s` strict pentru media (`camera:read`) pentru clienți care nu pot trimite header `Authorization` pe fluxuri MJPEG/browser.
+- **Răspuns `200 OK`:**
+```json
+{
+  "ticket": "<short-lived-opaque-ticket>",
+  "expires_in": 30,
+  "scope": "camera:read"
+}
+```
+
+#### `POST /api/auth/kiosk-session`
+- **Auth:** Bootstrap token local (generat la pornirea serviciului în `/run/smarthome/kiosk.bootstrap`, permisiuni `0600`, utilizabil exclusiv de `kiosk.sh` pe Raspberry Pi).
+- **Răspuns `200 OK`:** Setează cookie `smarthome_kiosk` (`HttpOnly; SameSite=Strict; Path=/`) și returnează `{"ok": true, "role": "kiosk"}`.
+
+---
+
+### 3.3 Stare Live și Monitorizare
+
+#### `GET /api/state`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Rate limit:** 60 req/min per sesiune.
+- **Compatibilitate:** Păstrează structura `PiHubState` din `HackAtlonACIEE` (deja parsată de `SmarHomeApp/mobile`) și adaugă secțiunea `system` (diagnostic RPi 4 & backend) și `alert_counts`.
+- **Notă de securitate:** Pentru rolul `viewer` (mobil), câmpurile sensibile de administrare (`users` rezidenți RFID, `enroll`, `link.last_raw` dacă conține tag) sunt omise sau mascate strict (`••••1234`).
+- **Răspuns `200 OK`:**
+```json
+{
+  "now": "2026-12-10T10:15:30Z",
+  "link": {
+    "connected": true,
+    "online": true,
+    "age_ms": 140,
+    "seq": 4821,
+    "sig_mode": "fnv16",
+    "stats": {
+      "frames": 4821,
+      "bad_sig": 0,
+      "replays": 0,
+      "malformed": 0,
+      "gaps": 0,
+      "reboots": 0
+    }
+  },
+  "sensors": {
+    "t": 22.6,
+    "h": 46.0,
+    "gas": 1015,
+    "gas_level": "ok",
+    "gas_alarm_below": 100,
+    "pir": 0,
+    "rfid": "NONE",
+    "temp_level": "ok",
+    "temp_alarm_above": 40.0
+  },
+  "door": {
+    "known": true,
+    "relay": 0,
+    "trigger": "INIT",
+    "lockdown": 0,
+    "want_lockdown": false,
+    "pending": null,
+    "last_scan": null
+  },
+  "security": {
+    "mode": "HOME",
+    "armed": false,
+    "arm_in_s": 0,
+    "intruder": null,
+    "pir_ago_ms": 18400,
+    "cam_ago_ms": -1,
+    "person_ago_ms": -1,
+    "gas_emergency": false,
+    "heat_alarm": false
+  },
+  "banner": null,
+  "camera": {
+    "enabled": true,
+    "ok": true,
+    "score": 0.008,
+    "motion": false,
+    "fps": 10.0
+  },
+  "ai": {
+    "enabled": true,
+    "ready": true,
+    "active": false,
+    "ok": false,
+    "model": "yolox_nano 416x320",
+    "infer_ms": 285,
+    "persons": [],
+    "age_ms": -1
+  },
+  "alert_counts": {
+    "total": 4,
+    "active": 1,
+    "unread": 1,
+    "critical": 0
+  },
+  "system": {
+    "backend_version": "1.0.0",
+    "uptime_seconds": 86412,
+    "database_ok": true,
+    "sse_clients": 2,
+    "camera_streams": 1,
+    "cpu_temp_c": 48.2,
+    "memory_used_pct": 24.5,
+    "disk_used_pct": 18.1,
+    "sim": false
+  },
+  "sim": false
+}
+```
+
+---
+
+### 3.4 Flux Real-Time (Server-Sent Events)
+
+#### `GET /api/stream`
+- **Auth:** Bearer (`Authorization: Bearer <access_token>`) sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Limite:** Max `20` conexiuni SSE simultane global și max `4` per sesiune/utilizator (`503` la depășire).
+- **Headers răspuns:** `Content-Type: text/event-stream`, `Cache-Control: no-store`, `X-Accel-Buffering: no`.
+- **Evenimente SSE garantate:**
+  1. `hello` (trimis imediat la conectare):
+     ```text
+     retry: 2000
+     event: hello
+     data: {"web":"a1b2c3d4e5f6","server_time":"2026-12-10T10:15:30Z","role":"viewer"}
+     ```
+  2. `state` (imediat la conectare, apoi coalesced max ~4–6 push/s la modificări):
+     ```text
+     event: state
+     data: { ... PiHubState JSON ... }
+     ```
+  3. `event` (la fiecare eveniment nou de audit/sistem permis rolului):
+     ```text
+     event: event
+     data: {"id":125,"time":"2026-12-10T10:15:31Z","level":"info","kind":"link","msg":"Arduino telemetry online"}
+     ```
+  4. `alert` (la crearea sau actualizarea `read`/`resolve` a unei alerte):
+     ```text
+     event: alert
+     data: {"action":"created","alert":{ ... AlertRecord ... }}
+     ```
+  5. `heartbeat` (la fiecare `15s` pentru menținerea conexiunii și detectarea deconectărilor pe mobil):
+     ```text
+     event: heartbeat
+     data: {"ts":"2026-12-10T10:15:45Z"}
+     ```
+- **Expirare token în timpul SSE:** serverul verifică periodic validitatea sesiunii/TTL-ului; la revocare sau expirare trimite `event: auth_expired` (`data: {"reason":"token_expired"}`) și închide fluxul controlat pentru a declanșa refresh-ul clientului.
+
+---
+
+### 3.5 Alerte Persistente
+
+#### `GET /api/alerts`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Query params:**
+  - `category`: `CRITICAL` | `WARNING` | `MOTION` | `SYSTEM` (opțional)
+  - `severity`: `critical` | `warning` | `info` (opțional)
+  - `sensor`: `temperature` | `humidity` | `gas` | `motion` | `security` | `door` | `arduino` | `camera` | `raspberry_pi` (opțional)
+  - `resolved`: `true` | `false` (opțional)
+  - `unread_only`: `true` | `false` (opțional)
+  - `since_id`: integer/timestamp (opțional, suport poll incremental)
+  - `limit`: `1..500` (implicit `100`), `offset`: `>= 0` (implicit `0`)
+- **Răspuns `200 OK`:**
+```json
+{
+  "alerts": [
+    {
+      "id": "alt_0193f1a2",
+      "alert_key": "gas:critical",
+      "type": "gas_emergency",
+      "category": "CRITICAL",
+      "severity": "critical",
+      "title": "Gas Emergency Detected",
+      "description": "Raw ADC reading dropped to 72 (alarm threshold < 100).",
+      "source_sensor": "gas",
+      "snapshot": null,
+      "timestamp": "2026-12-10T10:12:00Z",
+      "is_read": false,
+      "read_at": null,
+      "is_resolved": false,
+      "resolved_at": null,
+      "resolved_by": null,
+      "source_mode": "hardware"
+    }
+  ],
+  "total": 1,
+  "unread_count": 1,
+  "unresolved_count": 1,
+  "active_critical_count": 1
+}
+```
+
+#### `POST /api/alerts/{id}/read`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Răspuns `200 OK`:** `{"ok": true, "alert": { ...AlertRecord... }}` + broadcast SSE `event: alert` (`action: "updated"`).
+- **Erori:** `404 Not Found`.
+
+#### `POST /api/alerts/{id}/resolve`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Răspuns `200 OK`:** `{"ok": true, "alert": { ...AlertRecord... }}` (marchează și `is_read = true`, `resolved_by = current_user.username`) + broadcast SSE `event: alert` (`action: "updated"`).
+- **Erori:** `404 Not Found`.
+
+#### `POST /api/alerts/read-all`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Răspuns `200 OK`:** `{"ok": true, "updated": 5}` + broadcast SSE `event: alert` (`action: "read_all"`).
+
+---
+
+### 3.6 Evenimente (Audit & Sistem)
+
+#### `GET /api/events`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Query params:** `since` (int64 event ID, implicit `0`), `limit` (`1..500`, implicit `100`), `kind` (opțional: `door`, `access`, `security`, `gas`, `fire`, `link`, `system`, `camera`, `auth`).
+- **Răspuns `200 OK`:**
+```json
+{
+  "events": [
+    {
+      "id": 125,
+      "time": "2026-12-10T10:15:31Z",
+      "level": "info",
+      "kind": "link",
+      "msg": "Arduino telemetry online (signature + sequence verified)",
+      "snapshot": ""
+    }
+  ],
+  "total": 1
+}
+```
+
+---
+
+### 3.7 Istoric Persistent Senzori (SQLite)
+
+#### `GET /api/history`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Query params:**
+  - `range`: `1h` | `24h` | `7d` | `30d` (implicit `24h`)
+  - `sensor`: `temperature` | `humidity` | `gas` | `motion` (opțional; omis returnează toate seriile)
+  - `max_points`: `10..500` (implicit `120`, agregare pe bucket pentru intervale lungi)
+- **Izolare date:** returnează exclusiv `source_mode = 'hardware'` în modul normal (și exclusiv `'sim'` când serverul rulează cu `-sim`, marcat explicit în `"mode"`).
+- **Răspuns `200 OK`:**
+```json
+{
+  "range": "24h",
+  "mode": "hardware",
+  "stats": {
+    "temperature": { "count": 288, "min": 20.4, "max": 24.8, "avg": 22.3 },
+    "humidity": { "count": 288, "min": 41.0, "max": 53.5, "avg": 46.8 },
+    "gas": { "count": 288, "min": 1008, "max": 1020, "avg": 1015.4 }
+  },
+  "temperature": [
+    { "timestamp": "2026-12-10T09:00:00Z", "value": 22.4, "raw_value": 22.4, "detected": null, "status": "normal" }
+  ],
+  "humidity": [
+    { "timestamp": "2026-12-10T09:00:00Z", "value": 46.0, "raw_value": 46.0, "detected": null, "status": "normal" }
+  ],
+  "gas": [
+    { "timestamp": "2026-12-10T09:00:00Z", "value": 1015, "raw_value": 1015, "detected": false, "status": "normal" }
+  ],
+  "motion_events": [
+    { "timestamp": "2026-12-10T09:14:22Z", "value": 1, "raw_value": 1, "detected": true, "status": "warning" }
+  ],
+  "system_events": [
+    { "id": "evt-125", "event_type": "link", "source": "arduino", "status": "online", "message": "Arduino telemetry online", "source_mode": "hardware", "timestamp": "2026-12-10T08:00:00Z" }
+  ],
+  "alerts": []
+}
+```
+
+---
+
+### 3.8 Cameră și Snapshot-uri
+
+#### `GET /api/camera.jpg`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`) — opțional ticket efemer `X-Media-Ticket` / fallback documentat.
+- **Comportament:** Apelează `cam.TouchViewer(5 * time.Second)` pentru a menține detecția AI activă cât timp un client autorizat cere snapshot-uri live; returnează `image/jpeg` cu `Cache-Control: no-store`.
+- **Rate limit:** 5 req/sec per sesiune.
+- **Erori:** `401`, `429`, `503` (cameră dezactivată sau fără frame-uri).
+
+#### `GET /api/camera.mjpg`
+- **Auth:** Bearer sau Cookie (sau ticket efemer `camera:read` la inițierea stream-ului).
+- **Limite:** Max `4` stream-uri MJPEG simultane pe Raspberry Pi (`503` la depășire), pentru a preveni saturarea CPU/lățimii de bandă.
+- **Comportament:** Apelează `defer cam.Watch()()`; servește `multipart/x-mixed-replace; boundary=frame`.
+
+#### `GET /api/snapshots/{name}`
+- **Auth:** Bearer sau Cookie (`viewer` / `kiosk` / `admin`).
+- **Validare strictă nume fișier:** Regex `^[0-9]{8}-[0-9]{6}\.[0-9]{3}-[a-z-]+\.jpg$` + verificare că rezolvarea `filepath.Join(snapDir, name)` rămâne strict în `snapDir` (anti path-traversal).
+- **Răspuns:** `200 OK` (`image/jpeg`), `404 Not Found` pentru nume invalid sau inexistent.
+
+---
+
+### 3.9 Rute Locale de Control (Exclusiv Kiosk / Admin — NU în Aplicația Mobilă)
+
+Aceste rute sunt migrate din `HackAtlonACIEE` exclusiv pentru funcționarea panoului fizic local de pe Raspberry Pi (rol `kiosk` / `admin`) și **nu** sunt apelate sau expuse în UI-ul mobil de monitorizare:
+- `POST /api/door/unlock`, `POST /api/door/lock` (`kiosk`, `admin`)
+- `POST /api/security/arm`, `POST /api/security/disarm` (PIN), `POST /api/security/lockdown` (PIN la release), `POST /api/security/ack`, `POST /api/security/test` (`kiosk`, `admin`)
+- `POST /api/appliances/{id}` (`kiosk`, `admin`)
+- `POST /api/users/enroll`, `POST /api/users/enroll/cancel`, `POST /api/users/{id}/delete` (PIN), `POST /api/users/{id}/enable` (PIN) (`kiosk`, `admin`)
+- `POST /api/sim/{kind}` (disponibil **doar** când serverul rulează cu `-sim` în mediu non-producție, rol `admin`/`kiosk`)
+
+---
+
+## 4. Aliniere Tipuri TypeScript (`SmarHomeApp/mobile`)
+
+Tipurile din `SmarHomeApp/mobile/src/types/` vor fi sincronizate în Faza 7 cu acest contract:
+- `AuthTokens`, `AuthUser`, `LoginRequest`, `LoginResponse`
+- `PiHubState` (extins cu `system?: SystemDiagnostics` și `alert_counts`)
+- `AlertRecord` și `AlertsListResponse` (aliniate 1:1 cu `GET /api/alerts`)
+- `HistoryResponse` (aliniat 1:1 cu `GET /api/history`, eliminând necesitatea stocării efemere în RAM)
+- `SseEvent` union (`hello` | `state` | `event` | `alert` | `heartbeat` | `auth_expired`)
+- Eliminarea tipurilor legacy specifice `SmarHomeApp/backend` (ex. `WebSocketIncomingMessage`, `MockScenario`, `HardwareConfig` serial/mqtt).
