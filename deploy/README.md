@@ -67,6 +67,17 @@ Modelul YOLOX nano se instalează cu `--model`. Apoi pune `SMARTHOME_PERSON_MODE
 sudo scripts/install.sh --model /cale/catre/yolox_nano.onnx
 ```
 
+## Telefoanele (cod QR)
+
+Fiecare telefon primește propria cheie, scanând un cod QR de pe ecranul Pi-ului:
+
+1. Opțional, numele casei, pe care telefonul îl arată (util când simulezi mai multe locuințe): `sudoedit /etc/smarthome/smarthome.env`, linia `SMARTHOME_HOME_NAME=Apartament 12`, apoi `sudo systemctl restart smarthome-hub`. Fără ea, numele e `Smart Home`.
+2. Pe ecran: **Users → Phones → Add phone**, PIN-ul de admin. Codul merge pentru un singur telefon, 2 minute.
+3. Telefonul scanează codul din aplicație. Dialogul se închide singur, iar telefonul apare în listă.
+4. Un telefon pierdut se scoate cu **Remove** și PIN-ul. Cheia lui nu mai merge de la următoarea cerere.
+
+Butonul **Add phone** apare doar pe ecranul Pi-ului. Hub-ul trebuie să asculte și pe adresa LAN sau VPN din `SMARTHOME_ADDR`, fiindcă aceea intră în cod. Cheia comună `SMARTHOME_API_TOKEN` merge în continuare, până când aplicația mobilă trece pe împerechere (pașii pentru aplicație sunt în `docs/API_CONTRACT.md` §3.2).
+
 ## Accesul din rețea
 
 Acum telefonul vorbește HTTP cu `192.168.0.103:8080`, cu token-ul. Expunerea e aceeași ca înainte, dar token-ul circulă necriptat prin Wi-Fi.

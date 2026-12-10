@@ -875,6 +875,12 @@ func (h *Home) Disarm(pin, by string) error {
 
 // CloseKiosk lets the dashboard on the Pi's screen close itself, after the
 // admin PIN, so passers-by cannot leave the house panel for the desktop.
+// CheckPIN checks the admin PIN, with the same lockout as every PIN entry,
+// for actions kept outside the hub (pairing or removing a phone).
+func (h *Home) CheckPIN(pin string) error {
+	return h.do(func() error { return h.checkPINLocked(pin) })
+}
+
 func (h *Home) CloseKiosk(pin, by string) error {
 	return h.do(func() error {
 		if err := h.checkPINLocked(pin); err != nil {

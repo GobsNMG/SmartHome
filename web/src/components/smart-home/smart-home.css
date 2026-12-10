@@ -256,6 +256,15 @@
   white-space: nowrap; text-overflow: ellipsis;
 }
 .sh-off { color: var(--gd-coral); }
+.sh-avatar svg { inline-size: 18px; block-size: 18px; }
+
+/* The pairing QR code stays black on white in both themes: scanners need it. */
+.sh-qr-dialog { max-inline-size: min(calc(100% - 24px), 360px); }
+.sh-qr { display: grid; justify-items: center; gap: 8px; text-align: center; }
+.sh-qr svg { display: block; inline-size: min(240px, 52vh); block-size: auto; border-radius: var(--gd-radius-control); }
+.sh-qr p { margin: 0; font-size: 14px; }
+.sh-qr small { color: var(--gd-muted); font-size: 12px; }
+.sh-qr-gone { padding-block: 32px; color: var(--gd-muted); }
 
 /* ------------------------------------------------------------- dialogs */
 /* Tailwind's reset sets margin: 0 on every element, which takes away the

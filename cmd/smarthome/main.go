@@ -147,6 +147,9 @@ func main() {
 		// The Pi's own screen signs in with a one-time secret (kiosk.sh).
 		KioskBootstrap: cfg.KioskBootstrap,
 		KioskGroup:     cfg.KioskGroup,
+		// Phones pair through a QR code on the screen, with these in it.
+		HomeName: cfg.HomeName,
+		Addrs:    cfg.Addrs(),
 	})
 	if cfg.KioskBootstrap != "" {
 		if err := srv.StartKiosk(); err != nil {

@@ -106,6 +106,22 @@ func TestSeveralListenAddresses(t *testing.T) {
 	}
 }
 
+func TestHomeName(t *testing.T) {
+	env := envMap(map[string]string{"SMARTHOME_API_TOKEN": testAPIToken, "SMARTHOME_HOME_NAME": "Apartament 12"})
+	cfg, err := Load([]string{"-sim"}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HomeName != "Apartament 12" {
+		t.Fatalf("home name %q", cfg.HomeName)
+	}
+	for _, bad := range []string{"", " Casa", strings.Repeat("x", 41), "Casa\n1"} {
+		if _, err := Load([]string{"-sim", "-home-name", bad}, env); err == nil {
+			t.Fatalf("home name %q accepted", bad)
+		}
+	}
+}
+
 func TestKioskBootstrapSettings(t *testing.T) {
 	env := envMap(map[string]string{"SMARTHOME_API_TOKEN": testAPIToken})
 	cfg, err := Load([]string{"-sim", "-kiosk-bootstrap", "/run/smarthome/kiosk.bootstrap", "-kiosk-group", "smarthome-kiosk"}, env)
