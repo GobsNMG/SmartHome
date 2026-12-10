@@ -148,8 +148,8 @@ func main() {
 		KioskBootstrap: cfg.KioskBootstrap,
 		KioskGroup:     cfg.KioskGroup,
 		// Phones pair through a QR code on the screen, with these in it.
-		HomeName: cfg.HomeName,
-		Addrs:    cfg.Addrs(),
+		HomeName: cfg.HomeName, EncryptedOnly: cfg.EncryptedOnly,
+		Addrs: cfg.Addrs(),
 	})
 	if cfg.KioskBootstrap != "" {
 		if err := srv.StartKiosk(); err != nil {

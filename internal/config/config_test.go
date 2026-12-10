@@ -122,6 +122,28 @@ func TestHomeName(t *testing.T) {
 	}
 }
 
+func TestEncryptedOnly(t *testing.T) {
+	base := map[string]string{"SMARTHOME_API_TOKEN": testAPIToken}
+	cfg, err := Load([]string{"-sim"}, envMap(base))
+	if err != nil || cfg.EncryptedOnly {
+		t.Fatalf("default: %v %v", cfg.EncryptedOnly, err)
+	}
+	base["SMARTHOME_ENCRYPTED_ONLY"] = "true"
+	if cfg, err = Load([]string{"-sim"}, envMap(base)); err != nil || !cfg.EncryptedOnly {
+		t.Fatalf("from the env: %v %v", cfg.EncryptedOnly, err)
+	}
+	if !strings.Contains(cfg.RedactedSummary(), "encrypted_only=true") {
+		t.Fatalf("summary %q", cfg.RedactedSummary())
+	}
+	if cfg, err = Load([]string{"-sim", "-encrypted-only=false"}, envMap(base)); err != nil || cfg.EncryptedOnly {
+		t.Fatalf("the flag wins: %v %v", cfg.EncryptedOnly, err)
+	}
+	base["SMARTHOME_ENCRYPTED_ONLY"] = "da"
+	if _, err := Load([]string{"-sim"}, envMap(base)); err == nil {
+		t.Fatal("a value that is not true or false was accepted")
+	}
+}
+
 func TestKioskBootstrapSettings(t *testing.T) {
 	env := envMap(map[string]string{"SMARTHOME_API_TOKEN": testAPIToken})
 	cfg, err := Load([]string{"-sim", "-kiosk-bootstrap", "/run/smarthome/kiosk.bootstrap", "-kiosk-group", "smarthome-kiosk"}, env)

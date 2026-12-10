@@ -76,16 +76,14 @@ Fiecare telefon primește propria cheie, scanând un cod QR de pe ecranul Pi-ulu
 3. Telefonul scanează codul din aplicație. Dialogul se închide singur, iar telefonul apare în listă.
 4. Un telefon pierdut se scoate cu **Remove** și PIN-ul. Cheia lui nu mai merge de la următoarea cerere.
 
-Butonul **Add phone** apare doar pe ecranul Pi-ului. Hub-ul trebuie să asculte și pe adresa LAN sau VPN din `SMARTHOME_ADDR`, fiindcă aceea intră în cod. Cheia comună `SMARTHOME_API_TOKEN` merge în continuare, până când aplicația mobilă trece pe împerechere (pașii pentru aplicație sunt în `docs/API_CONTRACT.md` §3.2).
+Butonul **Add phone** apare doar pe ecranul Pi-ului. Hub-ul trebuie să asculte și pe adresa LAN din `SMARTHOME_ADDR`, fiindcă aceea intră în cod. Cheia comună `SMARTHOME_API_TOKEN` merge în continuare, până când aplicația mobilă trece pe canalul criptat (pașii pentru aplicație sunt în `docs/API_CONTRACT.md` §2.3 și §3.2).
 
-## Accesul din rețea
+## Accesul din rețea: canalul criptat
 
-Acum telefonul vorbește HTTP cu `192.168.0.103:8080`, cu token-ul. Expunerea e aceeași ca înainte, dar token-ul circulă necriptat prin Wi-Fi.
+Hub-ul are un canal criptat propriu (`docs/API_CONTRACT.md` §2.3). Telefonul primește cheia Pi-ului din codul QR, iar tot ce trece apoi prin Wi-Fi e sigilat: comenzile, PIN-urile, stream-ul și camera. Nu e nevoie de internet, de certificate sau de VPN.
 
-Pasul următor, fără nicio schimbare în aplicație, e un VPN WireGuard:
-- pe Pi, interfața `wg0`;
-- pe telefon, aplicația oficială WireGuard;
-- în `SMARTHOME_ADDR`, adresa din LAN se înlocuiește cu cea din VPN (de exemplu `127.0.0.1:8080,10.8.0.1:8080`);
-- un firewall `ufw` cu deny implicit, care lasă deschise doar SSH din LAN și `51820/udp`.
+- Cheia Pi-ului stă în `/var/lib/smarthome/hub_key` (`0600`, a utilizatorului `smarthome`) și se face singură la prima pornire. Nu o copia pe alt Pi: fiecare apartament trebuie să aibă cheia lui. Dacă o ștergi, toate telefoanele trebuie împerecheate din nou.
+- În dashboard, la Users → Phones, fiecare telefon apare ca „Encrypted” sau „Not encrypted” (aplicație veche, cu token).
+- După ce aplicația mobilă trece pe canalul criptat, închide rețeaua pentru orice altceva: `sudoedit /etc/smarthome/smarthome.env`, linia `SMARTHOME_ENCRYPTED_ONLY=true`, apoi `sudo systemctl restart smarthome-hub`. Din Wi-Fi, tokenurile nu mai merg deloc, iar telefoanele „Not encrypted” trebuie împerecheate din nou cu aplicația nouă. Ecranul Pi-ului nu e afectat.
 
-HTTPS prin Caddy (§5 din audit) cere ca telefonul să aibă încredere în certificatul local. Pe Android, aplicațiile nu au încredere implicit în certificatele instalate de utilizator, deci trebuie schimbată aplicația. Asta ține de Faza 7.
+Firewall-ul rămâne un pas separat: lasă din rețea doar portul hub-ului și SSH din LAN.

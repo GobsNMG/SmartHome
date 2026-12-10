@@ -154,7 +154,7 @@ function PhoneRow({ p }: { p: Phone }) {
       <span className="sh-avatar" aria-hidden="true"><Smartphone /></span>
       <div className="sh-who">
         <strong>{p.name}</strong>
-        <small>Paired {new Date(p.paired).toLocaleDateString()} · last seen {new Date(p.last_seen).toLocaleString()}</small>
+        <small>Paired {new Date(p.paired).toLocaleDateString()} · last seen {new Date(p.last_seen).toLocaleString()} · {p.encrypted ? "Encrypted" : "Not encrypted"}</small>
       </div>
       <button type="button" className="gd-secondary sh-danger-outline" onClick={remove}>Remove</button>
     </li>

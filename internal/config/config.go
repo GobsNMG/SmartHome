@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -84,6 +85,9 @@ type Config struct {
 	// HomeName tells this home apart from others: the phone app shows it for
 	// each hub it pairs with (one hub per home, many homes in a complex).
 	HomeName string
+	// EncryptedOnly closes the API to the network except for the encrypted
+	// channel: phones must pair with their own key (docs/API_CONTRACT.md §2.3).
+	EncryptedOnly bool
 }
 
 // Addrs lists the addresses to listen on: Addr holds one, or several
@@ -164,6 +168,13 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	if v := strings.TrimSpace(getenv("SMARTHOME_HOME_NAME")); v != "" {
 		cfg.HomeName = v
 	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_ENCRYPTED_ONLY")); v != "" {
+		on, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("SMARTHOME_ENCRYPTED_ONLY must be true or false, got %q", v)
+		}
+		cfg.EncryptedOnly = on
+	}
 
 	fs := flag.NewFlagSet("smarthome", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -192,6 +203,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&cfg.KioskBootstrap, "kiosk-bootstrap", cfg.KioskBootstrap, `file for the one-time secret the Pi's screen signs in with ("" = off)`)
 	fs.StringVar(&cfg.KioskGroup, "kiosk-group", cfg.KioskGroup, "group that may read the kiosk secret (the screen's desktop user)")
 	fs.StringVar(&cfg.HomeName, "home-name", cfg.HomeName, "name of this home, shown on the phones paired with it")
+	fs.BoolVar(&cfg.EncryptedOnly, "encrypted-only", cfg.EncryptedOnly, "from the network, answer phones only over the encrypted channel")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -310,10 +322,10 @@ func (c Config) Validate() error {
 // RedactedSummary returns a log-safe summary containing zero secret values.
 func (c Config) RedactedSummary() string {
 	return fmt.Sprintf(
-		"env=%s addr=%s sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q home=%q",
+		"env=%s addr=%s sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q home=%q encrypted_only=%t",
 		c.Env, c.Addr, c.Sim, c.SerialPort, c.Baud, c.SigMode,
 		secretState(c.SigKey), secretState(c.PIN), secretState(c.APIToken),
-		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG, c.KioskBootstrap, c.HomeName,
+		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG, c.KioskBootstrap, c.HomeName, c.EncryptedOnly,
 	)
 }
 

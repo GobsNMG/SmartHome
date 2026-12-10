@@ -125,7 +125,8 @@ export interface HubState {
   phones?: Phone[];
 }
 
-export type Phone = { id: string; name: string; paired: string; last_seen: string };
+/** encrypted: the phone talks over the encrypted channel, not with a token. */
+export type Phone = { id: string; name: string; paired: string; last_seen: string; encrypted?: boolean };
 
 /** The page runs on the Pi's own screen (kiosk.sh opens it on loopback). */
 export const ON_PI = typeof location !== "undefined" && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
