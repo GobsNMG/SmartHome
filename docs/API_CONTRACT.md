@@ -53,10 +53,14 @@ Coduri HTTP standardizate:
 1. **Aplicația Mobilă & Clienți API (`Authorization: Bearer <access_token>`):**
    - `access_token`: JWT `HS256` (cheie 256-bit din env) cu `sub` (user ID), `usr` (username), `role`, `sid` (session ID), `jti`, `iat`, `exp` (**TTL: 15 minute**).
    - `refresh_token`: token opac 256-bit (stocat ca hash SHA-256 în SQLite `auth_sessions`, **TTL: 7 zile**), cu **rotație obligatorie** la fiecare `/api/auth/refresh` și revocare la reuse-detection sau `/api/auth/logout`.
-2. **Interfața Locală Kiosk (Browser Chromium pe Raspberry Pi):**
-   - **NU** folosește loopback bypass.
-   - `kiosk.sh` citește un bootstrap token local (`0600`, rotit la pornirea serviciului) și apelează `POST /api/auth/kiosk-session`, primind un cookie `HttpOnly; SameSite=Strict; Path=/api` asociat rolului `kiosk`.
+2. **Interfața Locală Kiosk (Browser Chromium pe Raspberry Pi) — implementată (`internal/api/kiosk_session.go`, `scripts/kiosk.sh`):**
+   - **NU** folosește loopback bypass și nu ține tokenul API.
+   - Hub-ul scrie un secret de 256 biți în `/run/smarthome/kiosk.bootstrap` (`0640`, grup `smarthome-kiosk`), la pornire și din nou după fiecare folosire: fiecare secret merge o singură dată.
+   - `kiosk.sh` deschide dashboard-ul cu secretul în fragmentul URL (`#kiosk-bootstrap=…`, printr-o pagină locală `0600`, deci nici în linia de comandă), pagina îl scoate din adresă și apelează `POST /api/auth/kiosk-session`, primind cookie-ul `smarthome_kiosk` (`HttpOnly; SameSite=Strict; Path=/api`).
+   - Schimbul și cookie-ul sunt acceptate doar de pe Pi (loopback). E gardul al doilea: primul este fișierul secret, pe care nicio cerere din rețea nu îl poate citi.
+   - Sesiunea se reînnoiește la fiecare cerere și la fiecare heartbeat SSE și expiră după 7 zile nefolosită. Rezistă la restartul hub-ului: pe disc stau doar hash-uri (`data/kiosk_sessions.json`, `0600`), cel mult 4 sesiuni.
    - Toate mutațiile prin cookie necesită în plus header-ul `X-Smarthome: 1` (protecție CSRF).
+   - Până la RBAC (Faza 5), sesiunea kiosk are aceleași drepturi ca tokenul.
 3. **Media / Imagini (fără Bearer token în URL):**
    - **Mobil (React Native):** `<Image source={{ uri, headers: { Authorization: "Bearer <access_token>" } }} />` → **zero tokenuri în URL**.
    - **Browser Kiosk:** cookie-ul `HttpOnly` de sesiune este trimis automat de Chromium pe același origin → **zero tokenuri în URL**.
@@ -161,9 +165,14 @@ Coduri HTTP standardizate:
 }
 ```
 
-#### `POST /api/auth/kiosk-session`
-- **Auth:** Bootstrap token local (generat la pornirea serviciului în `/run/smarthome/kiosk.bootstrap`, permisiuni `0600`, utilizabil exclusiv de `kiosk.sh` pe Raspberry Pi).
-- **Răspuns `200 OK`:** Setează cookie `smarthome_kiosk` (`HttpOnly; SameSite=Strict; Path=/`) și returnează `{"ok": true, "role": "kiosk"}`.
+#### `POST /api/auth/kiosk-session` (implementat)
+- **Auth:** secretul de unică folosință din `/run/smarthome/kiosk.bootstrap`, în corp: `{"bootstrap": "<secret>"}`, plus `X-Smarthome: 1`; doar de pe Pi (loopback), altfel `403`.
+- **Răspuns `200 OK`:** setează cookie-ul `smarthome_kiosk` (`HttpOnly; SameSite=Strict; Path=/api`) și returnează `{"ok": true}`; hub-ul scrie imediat un secret nou.
+- **Erori:** `401` secret greșit sau deja folosit (eveniment de securitate, cel mult unul la 30 s), `404` când hub-ul pornește fără `-kiosk-bootstrap`.
+
+#### `POST /api/kiosk/close` (implementat)
+- **Auth:** token sau sesiunea kiosk, `X-Smarthome: 1` și PIN-ul de admin: `{"pin": "…"}`; doar de pe Pi (loopback), altfel `403`.
+- **Efect:** hub-ul verifică PIN-ul (`409` dacă e greșit) și scrie evenimentul; dashboard-ul își închide apoi singur fereastra (`window.close()`). Hub-ul nu trimite semnale altor procese.
 
 ---
 

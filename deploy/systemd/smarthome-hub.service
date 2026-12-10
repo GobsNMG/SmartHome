@@ -1,0 +1,50 @@
+# The SmartHome hub as its own unprivileged service (docs/SECURITY_AUDIT.md §5).
+# Installed by scripts/install.sh; the steps are in deploy/README.md.
+[Unit]
+Description=SmartHome hub (backend, dashboard, Arduino and camera)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=smarthome
+Group=smarthome
+# The Arduino's serial port, the camera, and the group of the kiosk's secret.
+SupplementaryGroups=dialout video smarthome-kiosk
+# Secrets and addresses: 0600 root, read by systemd, never on the command line.
+EnvironmentFile=/etc/smarthome/smarthome.env
+WorkingDirectory=/var/lib/smarthome
+# ${SMARTHOME_PERSON_MODEL} empty (or not set) keeps the AI off.
+ExecStart=/opt/smarthome/bin/smarthome -data /var/lib/smarthome -person-model ${SMARTHOME_PERSON_MODEL} -kiosk-bootstrap /run/smarthome/kiosk.bootstrap -kiosk-group smarthome-kiosk
+Restart=on-failure
+RestartSec=3
+
+# /var/lib/smarthome (data, 0700) and /run/smarthome (the kiosk's secret),
+# made by systemd for this user. kiosk.sh, run by the desktop user, must
+# reach the secret file (0640, group smarthome-kiosk) inside the latter.
+StateDirectory=smarthome
+StateDirectoryMode=0700
+RuntimeDirectory=smarthome
+RuntimeDirectoryMode=0755
+UMask=0077
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# AF_NETLINK: libcamera (rpicam-vid) finds the camera through udev.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

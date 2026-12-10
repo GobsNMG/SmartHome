@@ -88,6 +88,41 @@ func TestProductionValidConfigSucceedsAndRedactsSecrets(t *testing.T) {
 	}
 }
 
+// The Pi's screen listens on 127.0.0.1 and the phone on the LAN or VPN
+// address: one hub, several addresses.
+func TestSeveralListenAddresses(t *testing.T) {
+	env := envMap(map[string]string{"SMARTHOME_API_TOKEN": testAPIToken, "SMARTHOME_ADDR": "127.0.0.1:8080, 192.168.0.103:8080"})
+	cfg, err := Load([]string{"-sim"}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Addrs(); len(got) != 2 || got[0] != "127.0.0.1:8080" || got[1] != "192.168.0.103:8080" {
+		t.Fatalf("addresses %q", got)
+	}
+	for _, bad := range []string{"127.0.0.1", "127.0.0.1:8080,lan", " , "} {
+		if _, err := Load([]string{"-sim", "-addr", bad}, env); err == nil {
+			t.Fatalf("address %q accepted", bad)
+		}
+	}
+}
+
+func TestKioskBootstrapSettings(t *testing.T) {
+	env := envMap(map[string]string{"SMARTHOME_API_TOKEN": testAPIToken})
+	cfg, err := Load([]string{"-sim", "-kiosk-bootstrap", "/run/smarthome/kiosk.bootstrap", "-kiosk-group", "smarthome-kiosk"}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.KioskBootstrap != "/run/smarthome/kiosk.bootstrap" || cfg.KioskGroup != "smarthome-kiosk" {
+		t.Fatalf("kiosk settings %q %q", cfg.KioskBootstrap, cfg.KioskGroup)
+	}
+	if _, err := Load([]string{"-sim", "-kiosk-bootstrap", "kiosk.bootstrap"}, env); err == nil {
+		t.Fatal("relative secret path accepted")
+	}
+	if _, err := Load([]string{"-sim", "-kiosk-group", "smarthome-kiosk"}, env); err == nil {
+		t.Fatal("kiosk group without a secret file accepted")
+	}
+}
+
 func TestDevSimGeneratesEphemeralSigKeyWithoutHardcoding(t *testing.T) {
 	cfg, err := Load([]string{"-sim"}, envMap(map[string]string{
 		"SMARTHOME_ENV":       "development",

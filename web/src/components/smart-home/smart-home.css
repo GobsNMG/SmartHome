@@ -277,7 +277,6 @@
   transition: background-color .15s var(--gd-ease), scale .1s var(--gd-ease);
 }
 .sh-keypad button:active, .sh-keyboard button:active { background: var(--gd-inner); }
-.sh-keypad button[data-key="✕"] { color: var(--gd-coral); }
 .sh-keypad svg, .sh-keyboard svg { width: 24px; height: 24px; }
 
 .sh-kbd-dialog { max-inline-size: min(calc(100% - 24px), 660px); }
@@ -291,8 +290,8 @@
 .sh-keyboard .sh-w3 { grid-column: span 3; }
 .sh-keyboard .sh-w5 { grid-column: span 5; }
 .sh-keyboard :is(.sh-w2, .sh-w3, .sh-w5) { font-size: 14px; font-weight: 600; }
-.sh-keyboard .sh-ok { border-color: transparent; background: var(--gd-primary); color: var(--gd-primary-ink); }
-.sh-keyboard .sh-ok:disabled { opacity: .4; }
+:is(.sh-keypad, .sh-keyboard) .sh-ok { border-color: transparent; background: var(--gd-primary); color: var(--gd-primary-ink); }
+:is(.sh-keypad, .sh-keyboard) .sh-ok:disabled { opacity: .4; }
 
 .sh-snapshot-dialog { max-inline-size: min(calc(100% - 24px), 720px); }
 .sh-snapshot {
@@ -368,6 +367,10 @@
   .gd-top { min-block-size: 48px; gap: 12px; padding: 3px 3px 3px 10px; }
   .gd-logo { inline-size: 32px; block-size: 32px; }
   .gd-logo svg { width: 16px; height: 16px; }
+  /* At 800px the statuses need the room of the name when the bar holds four
+     buttons (theme, alerts, disconnect, close: the token typed on the Pi's
+     screen), so the logo stands alone. The kiosk session has three. */
+  .gd-top:has(.gd-top-actions > button:nth-of-type(4)) .gd-brand > div { display: none; }
   .gd-top .gd-icon-button { min-inline-size: 40px; min-block-size: 40px; }
   .gd-stage-wrap { margin-block-start: 8px; margin-inline-start: 62px; }
   .gd-stage-wrap:not(:has(.gd-dock-side)) { margin-inline-start: 0; }

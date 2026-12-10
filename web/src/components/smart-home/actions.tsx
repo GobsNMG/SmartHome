@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CircleCheck, Delete, TriangleExclamationPoint, X } from "lucide-react";
+import { Check, CircleCheck, Delete, TriangleExclamationPoint } from "lucide-react";
 
 import { Dialog } from "@/components/ui/glassy-dashboard";
 import { snapshotURL } from "@/lib/hub";
@@ -113,28 +113,29 @@ function useKeys(handle: (key: string) => boolean) {
 
 // ------------------------------------------------------------------ PIN pad
 
-const PIN_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "✕", "0", "⌫"];
+const PIN_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "✓"];
 
-/** Digits only, sent 0.7 s after the last key once there are at least 4. */
+/**
+ * Digits only, sent with ✓ (or Enter). A PIN has 4 to 8 digits, at least 6 in
+ * production, so the pad never guesses where it ends: a pause in the middle
+ * would send part of it and count as a wrong try. The dialog's ✕ cancels.
+ */
 function PinPad({ title, done }: { title: string; done: (pin: string | null) => void }) {
   const [pin, setPin] = useState("");
-  const timer = useRef(0);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const ready = pin.length >= 4;
 
   const press = (k: string) => {
-    clearTimeout(timer.current);
-    if (k === "✕") return done(null);
-    const next = k === "⌫" ? pin.slice(0, -1) : pin.length < 8 ? pin + k : pin;
-    setPin(next);
-    if (next.length >= 4) timer.current = window.setTimeout(() => done(next), 700);
+    if (k === "✓") {
+      if (ready) done(pin);
+      return;
+    }
+    setPin(k === "⌫" ? pin.slice(0, -1) : pin.length < 8 ? pin + k : pin);
   };
   useKeys((key) => {
     if (/^[0-9]$/.test(key)) press(key);
     else if (key === "Backspace") press("⌫");
-    else if (key === "Enter" && pin.length >= 4) {
-      clearTimeout(timer.current);
-      done(pin);
-    } else return false;
+    else if (key === "Enter") press("✓");
+    else return false;
     return true;
   });
 
@@ -152,10 +153,12 @@ function PinPad({ title, done }: { title: string; done: (pin: string | null) => 
               type="button"
               key={k}
               data-key={k}
-              aria-label={k === "✕" ? "Cancel" : k === "⌫" ? "Delete digit" : k}
+              className={k === "✓" ? "sh-ok" : undefined}
+              disabled={k === "✓" && !ready}
+              aria-label={k === "✓" ? "Confirm PIN" : k === "⌫" ? "Delete digit" : k}
               onClick={() => press(k)}
             >
-              {k === "⌫" ? <Delete aria-hidden="true" /> : k === "✕" ? <X aria-hidden="true" /> : k}
+              {k === "⌫" ? <Delete aria-hidden="true" /> : k === "✓" ? <Check aria-hidden="true" /> : k}
             </button>
           ))}
         </div>

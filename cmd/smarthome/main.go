@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -142,7 +143,18 @@ func main() {
 		MaxMJPEG:    cfg.MaxMJPEG,
 		WebFS:       webFS,
 		WebVersion:  webVer,
+		DataDir:     cfg.DataDir,
+		// The Pi's own screen signs in with a one-time secret (kiosk.sh).
+		KioskBootstrap: cfg.KioskBootstrap,
+		KioskGroup:     cfg.KioskGroup,
 	})
+	if cfg.KioskBootstrap != "" {
+		if err := srv.StartKiosk(); err != nil {
+			log.Printf("kiosk sign-in off, the Pi's screen will ask for the token: %v", err)
+		} else {
+			log.Printf("kiosk sign-in: one-time secret in %s", cfg.KioskBootstrap)
+		}
+	}
 
 	go link.Run(ctx)
 	go func() {
@@ -166,7 +178,7 @@ func main() {
 		}
 	}()
 
-	httpSrv := api.NewHTTPServer(cfg.Addr, srv.Handler())
+	httpSrv := api.NewHTTPServer("", srv.Handler())
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -175,8 +187,41 @@ func main() {
 	}()
 
 	evLog.Add(events.LevelInfo, "system", "Smart home hub started (env="+cfg.Env+", signature mode="+verifier.Name()+")", nil)
-	log.Printf("listening on http://%s (Bearer auth required on /api/* except /api/health)", cfg.Addr)
-	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+	addrs := cfg.Addrs()
+	served := make(chan error, len(addrs))
+	for _, addr := range addrs {
+		go func() { served <- serve(ctx, httpSrv, addr) }()
+	}
+	for range addrs {
+		if err := <-served; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}
+}
+
+// serve listens on addr until shutdown. An address the Pi does not have yet
+// (the Wi-Fi still connecting at boot) is tried again every 2 s, without
+// holding up the others: the Pi's screen on 127.0.0.1 works at once.
+func serve(ctx context.Context, srv *http.Server, addr string) error {
+	var lc net.ListenConfig
+	waiting := false
+	for {
+		ln, err := lc.Listen(ctx, "tcp", addr)
+		if err == nil {
+			log.Printf("listening on http://%s (Bearer token or the Pi's kiosk session on /api/* except /api/health)", addr)
+			return srv.Serve(ln)
+		}
+		if !errors.Is(err, syscall.EADDRNOTAVAIL) {
+			return err
+		}
+		if !waiting {
+			log.Printf("waiting for the network to have %s", addr)
+			waiting = true
+		}
+		select {
+		case <-ctx.Done():
+			return http.ErrServerClosed
+		case <-time.After(2 * time.Second):
+		}
 	}
 }

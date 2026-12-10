@@ -49,6 +49,12 @@ type ServerConfig struct {
 	MaxMJPEG    int
 	WebFS       fs.FS
 	WebVersion  string
+	// DataDir keeps the kiosk sessions across restarts ("" = memory only).
+	DataDir string
+	// KioskBootstrap is the file for the one-time secret the Pi's screen signs
+	// in with, readable by KioskGroup ("" = off; see kiosk_session.go).
+	KioskBootstrap string
+	KioskGroup     string
 }
 
 type Server struct {
@@ -65,6 +71,7 @@ type Server struct {
 	mjpegActive atomic.Int32
 	webFS       fs.FS
 	webVersion  string
+	kiosk       *kioskAuth
 }
 
 func NewServer(cfg ServerConfig) *Server {
@@ -75,6 +82,10 @@ func NewServer(cfg ServerConfig) *Server {
 	sse := cfg.SSE
 	if sse == nil {
 		sse = NewSSEHub(20)
+	}
+	kioskStore := ""
+	if cfg.DataDir != "" {
+		kioskStore = filepath.Join(cfg.DataDir, "kiosk_sessions.json")
 	}
 	return &Server{
 		home:        cfg.Home,
@@ -89,6 +100,7 @@ func NewServer(cfg ServerConfig) *Server {
 		maxMJPEG:    int32(maxMJPEG),
 		webFS:       cfg.WebFS,
 		webVersion:  cfg.WebVersion,
+		kiosk:       newKioskAuth(cfg.KioskBootstrap, cfg.KioskGroup, kioskStore),
 	}
 }
 
@@ -138,6 +150,9 @@ func (s *Server) Handler() http.Handler {
 	// Public minimal health endpoint (no secrets, no sensitive internals).
 	mux.HandleFunc("GET /api/health", s.withJSONDeadline(s.health))
 
+	// The Pi's own screen trades its one-time secret for a session cookie.
+	mux.HandleFunc("POST /api/auth/kiosk-session", s.withJSONDeadline(s.openKioskSession))
+
 	// Monitoring endpoints (Bearer-authenticated; no loopback bypass).
 	mux.HandleFunc("GET /api/state", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.BuildState())
@@ -158,6 +173,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/security/arm", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.Arm(who(r)) })))
 	mux.HandleFunc("POST /api/security/disarm", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.Disarm(b.PIN, who(r)) })))
 	mux.HandleFunc("POST /api/security/lockdown", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.SetLockdown(b.On, b.PIN, who(r)) })))
+	// The dashboard on the Pi's screen closes itself (window.close()) once the
+	// hub has checked the PIN: the hub never signals another program.
+	mux.HandleFunc("POST /api/kiosk/close", s.withJSONDeadline(s.onlyFromThePi(s.act(func(r *http.Request, b body) error {
+		return s.home.CloseKiosk(b.PIN, who(r))
+	}))))
 	mux.HandleFunc("POST /api/security/ack", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { s.home.Acknowledge(who(r)); return nil })))
 	mux.HandleFunc("POST /api/security/test", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
 		var b body
@@ -292,6 +312,22 @@ func readBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// onlyFromThePi refuses a route to everyone but the Pi itself (loopback).
+func (s *Server) onlyFromThePi(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopback(r) {
+			writeError(w, http.StatusForbidden, "forbidden", "only the Pi's own screen can do this")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) bearerAuthorized(r *http.Request) bool {
+	tok, hasBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return s.bearerToken != "" && hasBearer && subtle.ConstantTimeCompare([]byte(tok), []byte(s.bearerToken)) == 1
+}
+
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -411,6 +447,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case now := <-ping.C:
+			s.renewKiosk(r)
 			hb, _ := json.Marshal(map[string]string{"ts": now.UTC().Format(time.RFC3339)})
 			if _, err := fmt.Fprintf(w, "event: heartbeat\ndata: %s\n\n", hb); err != nil {
 				return
@@ -488,6 +525,10 @@ const dashboardCSP = "default-src 'self'; script-src 'self'; style-src 'self'; s
 // secure enforces baseline security headers, strict Bearer authentication
 // without any loopback bypass or query-string token support on all /api/*
 // routes (except public GET /api/health), and CSRF guard on mutating requests.
+// The one other way in is the kiosk session of the Pi's own screen
+// (kiosk_session.go): a cookie traded for a one-time secret, accepted only
+// from the Pi itself. POST /api/auth/kiosk-session carries that secret instead
+// of a token.
 // Static frontend files (GET/HEAD on non-/api/* paths) are served without
 // Bearer auth so the browser can load the UI shell and authenticate via header.
 func (s *Server) secure(next http.Handler) http.Handler {
@@ -500,12 +541,20 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		isAPI := strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api"
 		if isAPI {
 			h.Set("Cache-Control", "no-store")
-			// Only GET /api/health is public; every other /api/* route requires
-			// Authorization: Bearer <token> regardless of source IP (no loopback bypass).
+			// Only GET /api/health is public. Every other /api/* route needs the
+			// Bearer token, from anywhere, or the kiosk session cookie, from the
+			// Pi itself: loopback alone opens nothing.
 			if r.URL.Path != "/api/health" || r.Method != http.MethodGet {
-				authHdr := r.Header.Get("Authorization")
-				tok, hasBearer := strings.CutPrefix(authHdr, "Bearer ")
-				if s.bearerToken == "" || !hasBearer || subtle.ConstantTimeCompare([]byte(tok), []byte(s.bearerToken)) != 1 {
+				ok := r.Method == http.MethodPost && r.URL.Path == "/api/auth/kiosk-session"
+				switch {
+				case ok:
+				case r.Header.Get("Authorization") != "":
+					// A token that is sent must be right: no falling back to the cookie.
+					ok = s.bearerAuthorized(r)
+				default:
+					r, ok = s.kioskAuthorized(r)
+				}
+				if !ok {
 					writeError(w, http.StatusUnauthorized, "unauthorized", "valid Authorization: Bearer token required")
 					return
 				}

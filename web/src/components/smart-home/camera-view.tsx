@@ -86,13 +86,13 @@ function LiveView({ persons, ok, status }: { persons: Person[]; ok: boolean; sta
 }
 
 /**
- * Streams /api/camera.mjpg with Authorization: Bearer (never ?token= in URL)
+ * Streams /api/camera.mjpg with the page's credential (never ?token= in URL)
  * and renders each JPEG frame as a Blob URL, revoking every previous Blob URL
  * on replacement, error, or unmount. The <img> letterboxes the picture inside
  * itself (object-fit: contain), so the overlay is fitted to the picture first.
  */
 function Stream({ persons, fail }: { persons: Person[]; fail: () => void }) {
-  const { token, onUnauthorized } = useAuthSession();
+  const { credential, onUnauthorized } = useAuthSession();
   const img = useRef<HTMLImageElement>(null);
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [fit, setFit] = useState<Fit | null>(null);
@@ -124,7 +124,7 @@ function Stream({ persons, fail }: { persons: Person[]; fail: () => void }) {
     };
 
     connectMJPEG(
-      token,
+      credential,
       (blob) => {
         if (!active) return;
         const nextUrl = URL.createObjectURL(blob);
@@ -154,7 +154,7 @@ function Stream({ persons, fail }: { persons: Person[]; fail: () => void }) {
       revoke();
       setFrameUrl(null);
     };
-  }, [token]);
+  }, [credential]);
 
   useEffect(() => {
     const el = img.current;
