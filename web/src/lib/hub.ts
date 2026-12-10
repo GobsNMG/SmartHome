@@ -13,6 +13,10 @@ import { MJPEGExtractor, SSEParser, parseApiError } from "./parsers";
 //   localStorage, sessionStorage, cookies, or URL query strings).
 // - Every protected request (REST, SSE, MJPEG, snapshots) sends
 //   "Authorization: Bearer <token>" (no loopback bypass, no ?token=).
+// - The one exception is the Pi's own screen: it never holds the token. It
+//   trades the one-time secret kiosk.sh gave it for an HttpOnly session
+//   cookie the page cannot read, and the browser sends that cookie itself
+//   (internal/api/kiosk_session.go).
 // - Every state-changing POST also sends "X-Smarthome: 1" (CSRF guard).
 
 export type Level = "info" | "warn" | "alert";
@@ -130,52 +134,62 @@ export class ApiError extends Error {
   }
 }
 
-// ------------------------------------------------------------------ in-memory Bearer session
+// ------------------------------------------------------------------ in-memory session
 
-let activeToken: string | null = null;
+/**
+ * How the page proves who it is: the API token typed on the connect screen,
+ * kept in memory only, or, on the Pi's own screen, its kiosk session cookie,
+ * which the page never sees.
+ */
+export type Credential = { kind: "token"; token: string } | { kind: "kiosk" };
+
+export const KIOSK_SESSION: Credential = { kind: "kiosk" };
+
+/** The headers a credential adds: the token, or none (the browser sends the cookie). */
+export function authHeaders(credential: Credential | null): Record<string, string> {
+  return credential?.kind === "token" ? { Authorization: `Bearer ${credential.token}` } : {};
+}
+
+let activeCredential: Credential | null = null;
 let unauthorizedCallback: ((reason: string) => void) | null = null;
 
-/** Stores or clears the active Bearer token strictly in process memory. */
-export function setActiveToken(token: string | null, onUnauthorized?: (reason: string) => void) {
-  activeToken = token;
+/** Stores or clears the active credential strictly in process memory. */
+export function setActiveCredential(credential: Credential | null, onUnauthorized?: (reason: string) => void) {
+  activeCredential = credential;
   unauthorizedCallback = onUnauthorized ?? null;
 }
 
-export function getActiveToken(): string | null {
-  return activeToken;
-}
-
 interface AuthSession {
-  token: string;
+  credential: Credential;
   onUnauthorized: (reason: string) => void;
 }
 
-const AuthTokenContext = createContext<AuthSession | null>(null);
+const AuthContext = createContext<AuthSession | null>(null);
 
-export function AuthTokenProvider({
-  token,
+export function AuthProvider({
+  credential,
   onUnauthorized,
   children,
 }: {
-  token: string;
+  credential: Credential;
   onUnauthorized: (reason: string) => void;
   children: ReactNode;
 }) {
   // Synchronize synchronously during render and clean up on unmount.
-  setActiveToken(token, onUnauthorized);
+  setActiveCredential(credential, onUnauthorized);
   useEffect(() => {
-    setActiveToken(token, onUnauthorized);
+    setActiveCredential(credential, onUnauthorized);
     return () => {
-      if (activeToken === token) setActiveToken(null);
+      if (activeCredential === credential) setActiveCredential(null);
     };
-  }, [token, onUnauthorized]);
+  }, [credential, onUnauthorized]);
 
-  return createElement(AuthTokenContext.Provider, { value: { token, onUnauthorized } }, children);
+  return createElement(AuthContext.Provider, { value: { credential, onUnauthorized } }, children);
 }
 
 export function useAuthSession(): AuthSession {
-  const ctx = useContext(AuthTokenContext);
-  if (!ctx) throw new Error("useAuthSession outside AuthTokenProvider");
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuthSession outside AuthProvider");
   return ctx;
 }
 
@@ -236,10 +250,44 @@ export async function verifyToken(token: string, signal?: AbortSignal): Promise<
   }
 }
 
-/** POST an action. Every action carries Bearer auth + the CSRF header X-Smarthome: 1. */
+/**
+ * The Pi's screen trades the one-time secret kiosk.sh put in its address for
+ * its session cookie (POST /api/auth/kiosk-session, from the Pi only).
+ */
+export async function openKioskSession(bootstrap: string): Promise<void> {
+  const { signal, cleanup } = withTimeout(undefined, DEFAULT_TIMEOUT_MS);
+  try {
+    const r = await fetch("/api/auth/kiosk-session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Smarthome": "1" },
+      body: JSON.stringify({ bootstrap }),
+      cache: "no-store",
+      signal,
+    });
+    if (!r.ok) {
+      const err = parseApiError(r.status, r.statusText, await r.text().catch(() => ""));
+      throw new ApiError(r.status, err.code, err.message);
+    }
+  } finally {
+    cleanup();
+  }
+}
+
+/** Whether this browser already holds a live kiosk session (a reload, a hub restart). */
+export async function hasKioskSession(): Promise<boolean> {
+  const { signal, cleanup } = withTimeout(undefined, DEFAULT_TIMEOUT_MS);
+  try {
+    const r = await fetch("/api/state", { method: "GET", headers: { Accept: "application/json" }, cache: "no-store", signal });
+    return r.ok;
+  } finally {
+    cleanup();
+  }
+}
+
+/** POST an action. Every action carries its credential + the CSRF header X-Smarthome: 1. */
 export async function api<T = { ok: boolean }>(path: string, body: object = {}): Promise<T> {
-  const tok = activeToken;
-  if (!tok) {
+  const credential = activeCredential;
+  if (!credential) {
     throw new ApiError(401, "unauthorized", "Not authenticated — connect with API token first");
   }
   const { signal, cleanup } = withTimeout(undefined, DEFAULT_TIMEOUT_MS);
@@ -249,7 +297,7 @@ export async function api<T = { ok: boolean }>(path: string, body: object = {}):
       headers: {
         "Content-Type": "application/json",
         "X-Smarthome": "1",
-        Authorization: `Bearer ${tok}`,
+        ...authHeaders(credential),
       },
       body: JSON.stringify(body),
       cache: "no-store",
@@ -272,19 +320,19 @@ export async function api<T = { ok: boolean }>(path: string, body: object = {}):
 export const snapshotURL = (name: string) => `/api/snapshots/${encodeURIComponent(name)}`;
 
 /**
- * Fetches an authenticated image (e.g., /api/snapshots/{name}) using
- * Authorization: Bearer and returns a managed Blob Object URL.
+ * Fetches an authenticated image (e.g., /api/snapshots/{name}) with the
+ * page's credential and returns a managed Blob Object URL.
  * Always revokes every created Object URL on replacement, error, or unmount.
  */
 export function useAuthImage(path: string | null | undefined) {
-  const { token, onUnauthorized } = useAuthSession();
+  const { credential, onUnauthorized } = useAuthSession();
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const unauthRef = useRef(onUnauthorized);
   useEffect(() => { unauthRef.current = onUnauthorized; });
 
   useEffect(() => {
-    if (!path || !token) {
+    if (!path) {
       setUrl(null);
       setFailed(false);
       return;
@@ -297,7 +345,7 @@ export function useAuthImage(path: string | null | undefined) {
 
     fetch(path, {
       method: "GET",
-      headers: { Authorization: `Bearer ${token}`, Accept: "image/jpeg" },
+      headers: { ...authHeaders(credential), Accept: "image/jpeg" },
       cache: "no-store",
       signal,
     })
@@ -332,25 +380,25 @@ export function useAuthImage(path: string | null | undefined) {
       }
       setUrl(null);
     };
-  }, [path, token]);
+  }, [path, credential]);
 
   return { url, failed };
 }
 
 /**
- * Streams GET /api/camera.mjpg with Authorization: Bearer and invokes onFrame
+ * Streams GET /api/camera.mjpg with the page's credential and invokes onFrame
  * for each complete JPEG frame as a Blob. Callers must revoke every Object URL
  * they create from the emitted Blobs.
  */
 export async function connectMJPEG(
-  token: string,
+  credential: Credential,
   onFrame: (blob: Blob) => void,
   signal: AbortSignal,
 ): Promise<void> {
   const res = await fetch("/api/camera.mjpg", {
     method: "GET",
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...authHeaders(credential),
       Accept: "multipart/x-mixed-replace, image/jpeg",
     },
     cache: "no-store",
@@ -385,13 +433,13 @@ export async function connectMJPEG(
 
 /**
  * Live state from the hub: the last 300 events first, then the SSE stream
- * opened via fetch() + ReadableStream with Authorization: Bearer <token>.
+ * opened via fetch() + ReadableStream with the page's credential.
  * The stream starts with the version of the dashboard files the hub serves;
  * when it reconnects to a hub with other files (an update), the page reloads
  * itself, since the kiosk has no address bar and often no keyboard.
  */
 export function useHub(
-  token: string,
+  credential: Credential,
   onAlert?: (e: HubEvent) => void,
   onUnauthorized?: (reason: string) => void,
 ) {
@@ -446,7 +494,7 @@ export function useHub(
         const res = await fetch("/api/stream", {
           method: "GET",
           headers: {
-            Authorization: `Bearer ${token}`,
+            ...authHeaders(credential),
             Accept: "text/event-stream",
           },
           cache: "no-store",
@@ -521,7 +569,7 @@ export function useHub(
     const { signal: initSignal, cleanup: initCleanup } = withTimeout(initCtrl.signal, DEFAULT_TIMEOUT_MS);
     fetch("/api/events?limit=300", {
       method: "GET",
-      headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+      headers: { Accept: "application/json", ...authHeaders(credential) },
       cache: "no-store",
       signal: initSignal,
     })
@@ -552,7 +600,7 @@ export function useHub(
       initCtrl.abort();
       streamCtrl?.abort();
     };
-  }, [token]);
+  }, [credential]);
 
   return { state, events, connected };
 }

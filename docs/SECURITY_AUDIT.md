@@ -61,6 +61,10 @@
 
 ---
 
+**Stare (10 decembrie 2026): implementat.** Secretul de unică folosință, scris din nou după fiecare folosire; cookie-ul `Path=/api` acceptat doar de pe Pi; închiderea aplicației de pe ecran cu PIN, fără semnale către alte procese. Detalii în [API_CONTRACT.md](./API_CONTRACT.md) §2.1 și §3, teste în `internal/api/kiosk_test.go`. Tokenul API rămâne cheia aplicației mobile, neschimbată.
+
+---
+
 ## 4. Analiza Protocolului Serial Arduino și Planul Viitor HMAC-SHA256
 
 ### 4.1 Protocolul Actual Documentat (`sketch_dec9a.ino` — NU se modifică fără aprobare)
@@ -100,5 +104,6 @@
    - Utilizator de sistem dedicat `smarthome` (fără shell de login), grupuri minime `dialout`, `video`.
    - Permisiuni fișiere: `/etc/smarthome/smarthome.env` (`0600` `root:smarthome` sau `0640`), `/var/lib/smarthome/` (`0700` `smarthome:smarthome`), binare read-only în `/opt/smarthome/bin/`.
    - Hardening `systemd`: `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `ProtectKernelTunables=yes`, `ProtectControlGroups=yes`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `ReadWritePaths=/var/lib/smarthome /run/smarthome`.
+   - **Stare (10 decembrie 2026):** aplicat pe Pi și verificat după o repornire: hub-ul rulează ca `smarthome` în `production`, ecranul se conectează singur, token-ul aplicației mobile e acceptat. `deploy/systemd/smarthome-hub.service`, `scripts/install.sh`, `scripts/kiosk.sh`, `scripts/healthcheck.sh` și pașii din [deploy/README.md](../deploy/README.md). Fișierul cu secrete este `0600 root`, pentru că îl citește systemd, nu serviciul. Hub-ul poate asculta pe mai multe adrese (`127.0.0.1` pentru ecran, plus adresa LAN sau VPN pentru telefon) și așteaptă la boot adresa care nu există încă. Firewall-ul și WireGuard rămân de aprobat.
 4. **Backup și recuperare:**
    - Backup zilnic atomic SQLite (`sqlite3 .backup` / `VACUUM INTO`) + `users.json`/config (fără secrete în locații nesecurizate), retenție locală rotită + procedură documentată de restore și rollback binar.

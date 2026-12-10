@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useGSAP } from "@gsap/react";
 import { gsap } from "gsap";
 import {
-  ArrowUpRight, Bell, Cctv, Flame, House, Lightbulb, LogOut, Moon, ScrollText, Shield, Siren, Sun, ThermometerSun, Users,
+  ArrowUpRight, Bell, Cctv, Flame, House, Lightbulb, LogOut, Moon, Power, ScrollText, Shield, Siren, Sun, ThermometerSun, Users,
 } from "lucide-react";
 
 import { Dialog, GlassDock, studioPhoto, useNavigationReducedMotion, type DockItem } from "@/components/ui/glassy-dashboard";
@@ -18,8 +18,8 @@ import { UsersView } from "@/components/smart-home/users-view";
 import "@/components/smart-home/smart-home.css";
 import { useDragScroll } from "@/lib/drag-scroll";
 import {
-  AuthTokenProvider, api, fetchHealth, fmtClock, fmtTime, setActiveToken, snapshotURL, statusChips, useHub, useNow,
-  type HealthResponse, type HubEvent, type HubState,
+  AuthProvider, KIOSK_SESSION, api, fetchHealth, fmtClock, fmtTime, hasKioskSession, openKioskSession, setActiveCredential,
+  snapshotURL, statusChips, useHub, useNow, type Credential, type HealthResponse, type HubEvent, type HubState,
 } from "@/lib/hub";
 
 gsap.registerPlugin(useGSAP);
@@ -41,6 +41,48 @@ function routeFromHash(): ViewId {
   const id = location.hash.slice(1);
   return VIEWS.find((v) => v.id === id)?.id ?? (id === "appliances" ? "devices" : "home");
 }
+
+/**
+ * The page is on the Pi's own screen: kiosk.sh opens it on the loopback
+ * address. There it signs in by itself, keeps its history one page long and
+ * offers to close the app.
+ */
+const ON_PI = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+
+/**
+ * The one-time secret kiosk.sh put in the address (#kiosk-bootstrap=…), taken
+ * out of it before anything else reads the address.
+ */
+function takeBootstrap(): string | null {
+  const prefix = "#kiosk-bootstrap=";
+  if (!location.hash.startsWith(prefix)) return null;
+  const secret = location.hash.slice(prefix.length);
+  history.replaceState(null, "", location.pathname + location.search);
+  return secret || null;
+}
+
+/**
+ * The Pi's screen signs in by itself, once per load: with the secret, or with
+ * the session cookie it already holds (a reload, a hub restart). Resolves to
+ * null when signed in, else to why not ("" when there was nothing to try).
+ */
+async function signInOnThePi(secret: string | null): Promise<string | null> {
+  let failed = "";
+  if (secret) {
+    try {
+      await openKioskSession(secret);
+      return null;
+    } catch (e) {
+      failed = `The Pi's screen could not sign in by itself: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+  try {
+    if (await hasKioskSession()) return null;
+  } catch { /* the hub is not answering yet: the connect screen says so */ }
+  return failed;
+}
+
+const kioskSignIn = ON_PI ? signInOnThePi(takeBootstrap()) : null;
 
 type Theme = "light" | "dark";
 
@@ -74,15 +116,18 @@ function initialTheme(): Theme {
  * toasts included) lives inside it.
  *
  * Security: the Bearer token lives strictly in React state (RAM only) and is
- * never persisted to localStorage, sessionStorage, or URL query strings.
+ * never persisted to localStorage, sessionStorage, or URL query strings. The
+ * Pi's own screen holds no token: its kiosk session is a cookie it cannot read.
  */
 export default function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme);
   // The kiosk's touchscreen arrives as a mouse: a finger drag must scroll.
   useDragScroll();
-  const [token, setToken] = useState<string | null>(null);
+  const [credential, setCredential] = useState<Credential | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  // While the Pi's screen signs in by itself the connect form stays away.
+  const [signingIn, setSigningIn] = useState(kioskSignIn !== null);
 
   useEffect(() => {
     // shadcn/ui components read the theme from the root element.
@@ -90,7 +135,7 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    if (token) return;
+    if (credential) return;
     let active = true;
     const poll = () => {
       fetchHealth()
@@ -103,7 +148,7 @@ export default function App() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [token]);
+  }, [credential]);
 
   const toggleTheme = () => {
     const next = theme === "light" ? "dark" : "light";
@@ -112,38 +157,55 @@ export default function App() {
   };
 
   const handleUnauthorized = useCallback((reason: string) => {
-    setActiveToken(null);
-    setToken(null);
+    setActiveCredential(null);
+    setCredential(null);
     setAuthError(reason || "Session unauthorized — enter API token again");
   }, []);
 
   const handleDisconnect = useCallback(() => {
-    setActiveToken(null);
-    setToken(null);
+    setActiveCredential(null);
+    setCredential(null);
     setAuthError(null);
   }, []);
 
-  const handleConnected = useCallback((nextToken: string) => {
+  const handleConnected = useCallback((token: string) => {
+    const next: Credential = { kind: "token", token };
     setAuthError(null);
-    setActiveToken(nextToken, handleUnauthorized);
-    setToken(nextToken);
+    setActiveCredential(next, handleUnauthorized);
+    setCredential(next);
+  }, [handleUnauthorized]);
+
+  useEffect(() => {
+    if (!kioskSignIn) return;
+    let live = true;
+    void kioskSignIn.then((failed) => {
+      if (!live) return;
+      if (failed === null) {
+        setActiveCredential(KIOSK_SESSION, handleUnauthorized);
+        setCredential(KIOSK_SESSION);
+      } else if (failed) {
+        setAuthError(failed);
+      }
+      setSigningIn(false);
+    });
+    return () => { live = false; };
   }, [handleUnauthorized]);
 
   return (
     <div className="gd-app sh-app" data-theme={theme}>
       <img className="gd-background" src={studioPhoto} alt="" aria-hidden="true" fetchPriority="high" />
-      {token ? (
-        <AuthTokenProvider token={token} onUnauthorized={handleUnauthorized}>
+      {credential ? (
+        <AuthProvider credential={credential} onUnauthorized={handleUnauthorized}>
           <ActionsProvider>
             <SmartHome
-              token={token}
+              credential={credential}
               theme={theme}
               toggleTheme={toggleTheme}
               onDisconnect={handleDisconnect}
               onUnauthorized={handleUnauthorized}
             />
           </ActionsProvider>
-        </AuthTokenProvider>
+        </AuthProvider>
       ) : (
         <div className="gd-surround">
           <header className="gd-top sh-top">
@@ -168,7 +230,9 @@ export default function App() {
             <main className="gd-stage">
               <div className="gd-stage-scroll">
                 <div className="gd-content">
-                  <ConnectView health={health} initialError={authError} onConnected={handleConnected} />
+                  {signingIn
+                    ? <ViewHead title="Smart Home" description="Signing in on the Pi's screen…" />
+                    : <ConnectView health={health} initialError={authError} onConnected={handleConnected} />}
                 </div>
               </div>
             </main>
@@ -186,22 +250,35 @@ export default function App() {
 }
 
 function SmartHome({
-  token,
+  credential,
   theme,
   toggleTheme,
   onDisconnect,
   onUnauthorized,
 }: {
-  token: string;
+  credential: Credential;
   theme: Theme;
   toggleTheme: () => void;
   onDisconnect: () => void;
   onUnauthorized: (reason: string) => void;
 }) {
-  const { toast } = useActions();
+  const { toast, run, askPIN } = useActions();
+  // Closes the dashboard on the Pi's screen once the hub has checked the PIN,
+  // which keeps passers-by off the desktop. Chromium lets a page close its own
+  // window while that window's history is one page long, as select() keeps it.
+  const closeApp = async () => {
+    const pin = await askPIN("PIN to close the app");
+    if (!pin) return;
+    run(async () => {
+      await api("/api/kiosk/close", { pin });
+      window.close();
+      await new Promise((done) => setTimeout(done, 500));
+      throw new Error("The browser stayed open: close it with Alt+F4");
+    });
+  };
   const [unread, setUnread] = useState(0);
   const { state, events, connected } = useHub(
-    token,
+    credential,
     (e) => {
       toast(e.msg, true);
       setUnread((n) => n + 1);
@@ -218,7 +295,12 @@ function SmartHome({
   const ready = !!state;
 
   const select = (next: ViewId) => {
-    if (location.hash !== `#${next}`) history.pushState(null, "", `#${next}`);
+    if (location.hash !== `#${next}`) {
+      // On the Pi's screen the history stays one page long: there is no back
+      // button there, and only then may the page close its own window.
+      if (ON_PI) history.replaceState(null, "", `#${next}`);
+      else history.pushState(null, "", `#${next}`);
+    }
     setView(next);
   };
   useEffect(() => {
@@ -271,10 +353,17 @@ function SmartHome({
               onClick={() => { setUnread(0); setAlerts(true); }}>
               <Bell aria-hidden="true" />{unread > 0 && <i aria-hidden="true" />}
             </button>
-            <button type="button" className="gd-icon-button" title="Disconnect session" aria-label="Disconnect session"
-              onClick={onDisconnect}>
-              <LogOut aria-hidden="true" />
-            </button>
+            {credential.kind === "token" && (
+              <button type="button" className="gd-icon-button" title="Disconnect session" aria-label="Disconnect session"
+                onClick={onDisconnect}>
+                <LogOut aria-hidden="true" />
+              </button>
+            )}
+            {ON_PI && (
+              <button type="button" className="gd-icon-button" title="Close the app" aria-label="Close the app" onClick={closeApp}>
+                <Power aria-hidden="true" />
+              </button>
+            )}
           </div>
         </header>
 

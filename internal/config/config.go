@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -70,6 +72,25 @@ type Config struct {
 
 	MaxSSEClients int
 	MaxMJPEG      int
+
+	// KioskBootstrap is the file that holds the one-time secret the Pi's own
+	// screen signs in with ("" = it signs in with the API token, like any
+	// browser). KioskGroup may read that file: the screen's desktop user.
+	KioskBootstrap string
+	KioskGroup     string
+}
+
+// Addrs lists the addresses to listen on: Addr holds one, or several
+// separated by commas (the Pi's screen on 127.0.0.1, the phone on the LAN or
+// VPN address).
+func (c Config) Addrs() []string {
+	var out []string
+	for _, a := range strings.Split(c.Addr, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // Defaults returns safe non-secret defaults matching hardware thresholds.
@@ -127,11 +148,17 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	if v := strings.TrimSpace(getenv("SMARTHOME_PERSON_MODEL")); v != "" {
 		cfg.PersonModel = v
 	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_KIOSK_BOOTSTRAP")); v != "" {
+		cfg.KioskBootstrap = v
+	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_KIOSK_GROUP")); v != "" {
+		cfg.KioskGroup = v
+	}
 
 	fs := flag.NewFlagSet("smarthome", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&cfg.Env, "env", cfg.Env, "runtime environment: development, test, production")
-	fs.StringVar(&cfg.Addr, "addr", cfg.Addr, "HTTP listen address (default 127.0.0.1:8080)")
+	fs.StringVar(&cfg.Addr, "addr", cfg.Addr, "HTTP listen address, or several separated by commas (default 127.0.0.1:8080)")
 	fs.StringVar(&cfg.SerialPort, "serial", cfg.SerialPort, `Arduino serial port, or "auto"`)
 	fs.IntVar(&cfg.Baud, "baud", cfg.Baud, "serial baud rate")
 	fs.BoolVar(&cfg.Sim, "sim", cfg.Sim, "simulate the Arduino (non-production only)")
@@ -152,6 +179,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.IntVar(&cfg.AIThreads, "ai-threads", cfg.AIThreads, "CPU cores AI detection may use")
 	fs.IntVar(&cfg.MaxSSEClients, "max-sse", cfg.MaxSSEClients, "maximum simultaneous SSE connections")
 	fs.IntVar(&cfg.MaxMJPEG, "max-mjpeg", cfg.MaxMJPEG, "maximum simultaneous MJPEG camera streams")
+	fs.StringVar(&cfg.KioskBootstrap, "kiosk-bootstrap", cfg.KioskBootstrap, `file for the one-time secret the Pi's screen signs in with ("" = off)`)
+	fs.StringVar(&cfg.KioskGroup, "kiosk-group", cfg.KioskGroup, "group that may read the kiosk secret (the screen's desktop user)")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -190,8 +219,19 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("invalid SMARTHOME_ENV %q (must be development, test, or production)", c.Env)
 	}
-	if strings.TrimSpace(c.Addr) == "" {
+	if len(c.Addrs()) == 0 {
 		return errors.New("addr must not be empty")
+	}
+	for _, a := range c.Addrs() {
+		if _, port, err := net.SplitHostPort(a); err != nil || port == "" {
+			return fmt.Errorf("invalid listen address %q (host:port)", a)
+		}
+	}
+	if c.KioskBootstrap != "" && !filepath.IsAbs(c.KioskBootstrap) {
+		return fmt.Errorf("kiosk-bootstrap must be an absolute path, got %q", c.KioskBootstrap)
+	}
+	if c.KioskGroup != "" && c.KioskBootstrap == "" {
+		return errors.New("kiosk-group needs kiosk-bootstrap")
 	}
 	if c.Baud <= 0 {
 		return fmt.Errorf("invalid baud rate %d", c.Baud)
@@ -255,10 +295,10 @@ func (c Config) Validate() error {
 // RedactedSummary returns a log-safe summary containing zero secret values.
 func (c Config) RedactedSummary() string {
 	return fmt.Sprintf(
-		"env=%s addr=%s sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d",
+		"env=%s addr=%s sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q",
 		c.Env, c.Addr, c.Sim, c.SerialPort, c.Baud, c.SigMode,
 		secretState(c.SigKey), secretState(c.PIN), secretState(c.APIToken),
-		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG,
+		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG, c.KioskBootstrap,
 	)
 }
 
