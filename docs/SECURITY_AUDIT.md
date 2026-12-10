@@ -23,6 +23,8 @@
 
 **Stare SEC-02 (10 decembrie 2026): parțial.** Fiecare telefon își poate lua propriul token, dintr-un cod QR afișat pe ecranul Pi-ului după PIN-ul de admin, și poate fi scos separat, fără să-i afecteze pe ceilalți. Pe disc stau doar hash-uri, iar tokenurile nu apar în URL. Tokenul comun rămâne valabil până când aplicația mobilă trece pe împerechere, iar tokenurile nu expiră: expirarea și rolurile rămân în Faza 5. Detalii în [API_CONTRACT.md](./API_CONTRACT.md) §2.1 și §3.2.
 
+**Stare SEC-05 (10 decembrie 2026): rezolvat în hub, aplicația trebuie să treacă pe el.** Hub-ul are un canal criptat local, fără internet și fără certificate. Cheia publică a Pi-ului ajunge la telefon prin codul QR de pe ecran, iar telefonul își face propria cheie. Tot ce trece prin Wi-Fi e sigilat cu XChaCha20-Poly1305: cererile, răspunsurile, stream-ul live și imaginile camerei. O cerere înregistrată nu poate fi retrimisă, iar un aparat care se dă drept Pi-ul nu poate răspunde. Fiecare sesiune are chei noi, așa că traficul înregistrat rămâne sigilat și dacă o cheie se scurge mai târziu. Pe Pi stau doar cheile publice ale telefoanelor. Cu `SMARTHOME_ENCRYPTED_ONLY=true`, din rețea nu mai merge nimic altceva. Testat cu un aparat care înregistrează tot traficul dintre telefon și Pi: nu a văzut nici PIN-ul, nici codul, nici numele sau rutele. Detalii în [API_CONTRACT.md](./API_CONTRACT.md) §2.3.
+
 ---
 
 ## 2. Evaluare OWASP Sintetică

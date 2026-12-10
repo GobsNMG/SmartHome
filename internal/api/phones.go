@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -55,26 +56,39 @@ var (
 	errNoPhone    = errors.New("no such phone")
 )
 
+// A phone holds either a token (Hash) or, over the encrypted channel, its own
+// key pair (Pub, its public half: securechan.go).
 type phone struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
-	Hash     string    `json:"hash"` // SHA-256 of the token, never the token
+	Hash     string    `json:"hash,omitempty"` // SHA-256 of the token, never the token
+	Pub      string    `json:"pub,omitempty"`  // the phone's X25519 public key
 	Paired   time.Time `json:"paired"`
 	LastSeen time.Time `json:"last_seen"`
+	key      []byte    // the key it shares with this Pi, derived on first use
+}
+
+// mapKey files a phone by its token hash, or by its public key.
+func (ph *phone) mapKey() string {
+	if ph.Pub != "" {
+		return "k:" + ph.Pub
+	}
+	return ph.Hash
 }
 
 // PhoneInfo is what clients see of a paired phone: never its token or hash.
 type PhoneInfo struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Paired   time.Time `json:"paired"`
-	LastSeen time.Time `json:"last_seen"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Paired    time.Time `json:"paired"`
+	LastSeen  time.Time `json:"last_seen"`
+	Encrypted bool      `json:"encrypted"` // talks over the encrypted channel
 }
 
 type phoneAuth struct {
 	mu       sync.Mutex
 	store    string
-	phones   map[string]*phone // by token hash
+	phones   map[string]*phone // by mapKey: token hash or public key
 	code     string            // hash of the one pairing code on show
 	codeEnds time.Time
 	saved    time.Time
@@ -100,8 +114,8 @@ func newPhoneAuth(store string) *phoneAuth {
 		return p
 	}
 	for _, ph := range list {
-		if ph != nil && ph.Hash != "" && ph.ID != "" {
-			p.phones[ph.Hash] = ph
+		if ph != nil && ph.ID != "" && (ph.Hash != "") != (ph.Pub != "") {
+			p.phones[ph.mapKey()] = ph
 		}
 	}
 	return p
@@ -132,30 +146,110 @@ func (p *phoneAuth) newCode() (string, time.Time, error) {
 	return code, p.codeEnds, nil
 }
 
-// pair trades a pairing code for a new phone's token. A code works once.
-func (p *phoneAuth) pair(code, name string) (string, *phone, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+// takeCodeLocked spends the pairing code on show: it works once.
+func (p *phoneAuth) takeCodeLocked(code string) error {
 	if p.code == "" || code == "" || !p.now().Before(p.codeEnds) || hashSecret(code) != p.code {
-		return "", nil, errPairCode
+		return errPairCode
 	}
 	p.code = ""
 	if len(p.phones) >= maxPhones {
-		return "", nil, errPhonesFull
+		return errPhonesFull
+	}
+	return nil
+}
+
+func (p *phoneAuth) addLocked(ph *phone) (*phone, error) {
+	id, err := randomString(6)
+	if err != nil {
+		return nil, err
+	}
+	now := p.now()
+	ph.ID, ph.Paired, ph.LastSeen = "ph_"+id, now, now
+	p.phones[ph.mapKey()] = ph
+	p.saveLocked()
+	return ph, nil
+}
+
+// pair trades a pairing code for a new phone's token.
+func (p *phoneAuth) pair(code, name string) (string, *phone, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.takeCodeLocked(code); err != nil {
+		return "", nil, err
 	}
 	token, err := randomString(32)
 	if err != nil {
 		return "", nil, err
 	}
-	id, err := randomString(6)
-	if err != nil {
-		return "", nil, err
+	ph, err := p.addLocked(&phone{Name: cleanPhoneName(name), Hash: hashSecret(token)})
+	return token, ph, err
+}
+
+// pairKey trades a pairing code for a place for the phone's public key. A
+// phone pairing again with the same key keeps its place.
+func (p *phoneAuth) pairKey(code, name string, pub []byte) (*phone, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.takeCodeLocked(code); err != nil {
+		if old, ok := p.phones["k:"+b64.EncodeToString(pub)]; ok && errors.Is(err, errPhonesFull) {
+			return old, nil
+		}
+		return nil, err
 	}
-	now := p.now()
-	ph := &phone{ID: "ph_" + id, Name: cleanPhoneName(name), Hash: hashSecret(token), Paired: now, LastSeen: now}
-	p.phones[ph.Hash] = ph
-	p.saveLocked()
-	return token, ph, nil
+	if old, ok := p.phones["k:"+b64.EncodeToString(pub)]; ok {
+		old.Name = cleanPhoneName(name)
+		p.saveLocked()
+		return old, nil
+	}
+	return p.addLocked(&phone{Name: cleanPhoneName(name), Pub: b64.EncodeToString(pub)})
+}
+
+// keyOf finds a phone that pairs with its own key, and the key it shares
+// with this Pi.
+func (p *phoneAuth) keyOf(id string, hub *ecdh.PrivateKey) (string, []byte, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, ph := range p.phones {
+		if ph.ID != id || ph.Pub == "" {
+			continue
+		}
+		if ph.key == nil {
+			pub, err := b64.DecodeString(ph.Pub)
+			if err != nil {
+				return "", nil, false
+			}
+			if ph.key, err = phoneSecret(hub, pub); err != nil {
+				return "", nil, false
+			}
+		}
+		p.touchLocked(ph)
+		return ph.Name, ph.key, true
+	}
+	return "", nil, false
+}
+
+// seen says whether a phone is still paired, and its name, and notes that it
+// was just heard from.
+func (p *phoneAuth) seen(id string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, ph := range p.phones {
+		if ph.ID == id {
+			p.touchLocked(ph)
+			return ph.Name, true
+		}
+	}
+	return "", false
+}
+
+// touchLocked keeps last_seen to the minute, saving at most every 10 minutes.
+func (p *phoneAuth) touchLocked(ph *phone) {
+	if now := p.now(); now.Sub(ph.LastSeen) >= phoneSeenEvery {
+		ph.LastSeen = now
+		if now.Sub(p.saved) >= phoneSaveEvery {
+			p.saveLocked()
+		}
+	}
 }
 
 // authorize finds the phone a token belongs to and notes that it was seen.
@@ -169,12 +263,7 @@ func (p *phoneAuth) authorize(token string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if now := p.now(); now.Sub(ph.LastSeen) >= phoneSeenEvery {
-		ph.LastSeen = now
-		if now.Sub(p.saved) >= phoneSaveEvery {
-			p.saveLocked()
-		}
-	}
+	p.touchLocked(ph)
 	return ph.Name, true
 }
 
@@ -196,7 +285,7 @@ func (p *phoneAuth) list() []PhoneInfo {
 	defer p.mu.Unlock()
 	out := make([]PhoneInfo, 0, len(p.phones))
 	for _, ph := range p.phones {
-		out = append(out, PhoneInfo{ID: ph.ID, Name: ph.Name, Paired: ph.Paired, LastSeen: ph.LastSeen})
+		out = append(out, PhoneInfo{ID: ph.ID, Name: ph.Name, Paired: ph.Paired, LastSeen: ph.LastSeen, Encrypted: ph.Pub != ""})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Paired.Before(out[j].Paired) })
 	return out
@@ -353,13 +442,17 @@ func (s *Server) startPairing(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not make a pairing code")
 		return
 	}
+	// key: the Pi's public key, which the phone seals the code to and checks
+	// every reply against (securechan.go). The screen is the only way it
+	// travels, so no one on the network can stand in for the Pi.
 	payload, _ := json.Marshal(struct {
 		Type string   `json:"type"`
 		V    int      `json:"v"`
 		Home string   `json:"home"`
 		Hubs []string `json:"hubs"`
 		Code string   `json:"code"`
-	}{pairPayloadTag, 1, s.homeName, hubs, code})
+		Key  string   `json:"key"`
+	}{pairPayloadTag, 1, s.homeName, hubs, code, b64.EncodeToString(s.hubKey.PublicKey().Bytes())})
 	pic, err := drawQR(string(payload))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not draw the QR code")
@@ -371,13 +464,24 @@ func (s *Server) startPairing(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// pairPhone trades a pairing code for the phone's own token.
+// pairPhone trades a pairing code for the phone's place: its public key, over
+// the encrypted channel, or else a token of its own.
 func (s *Server) pairPhone(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Code string `json:"code"`
 		Name string `json:"name"`
+		Pub  string `json:"pub"`
+		Box  string `json:"box"`
 	}
 	if !readBody(w, r, &b) {
+		return
+	}
+	if b.Pub != "" || b.Box != "" {
+		s.pairPhoneKey(w, r, b.Pub, b.Box)
+		return
+	}
+	if s.secureOnly && !isLoopback(r) {
+		writeError(w, http.StatusForbidden, "encrypted_only", "this home accepts only encrypted phones: update the app")
 		return
 	}
 	token, ph, err := s.phones.pair(b.Code, b.Name)
@@ -400,6 +504,52 @@ func (s *Server) pairPhone(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"token": token, "id": ph.ID, "name": ph.Name, "home": s.homeName})
 }
 
+// pairPhoneKey pairs a phone that brings its own key: the code arrives sealed
+// to the Pi's key, and the reply is sealed back, so only this Pi can answer.
+func (s *Server) pairPhoneKey(w http.ResponseWriter, r *http.Request, pubText, boxText string) {
+	pub, err1 := b64.DecodeString(pubText)
+	box, err2 := b64.DecodeString(boxText)
+	var key []byte
+	err := errors.Join(err1, err2)
+	if err == nil {
+		key, err = phoneSecret(s.hubKey, pub)
+	}
+	var sealed struct {
+		Code string `json:"code"`
+		Name string `json:"name"`
+	}
+	if err == nil {
+		var pt []byte
+		if pt, err = open(key, box, []byte(secLabelPair), pub); err == nil {
+			err = json.Unmarshal(pt, &sealed)
+		}
+	}
+	var ph *phone
+	if err == nil {
+		ph, err = s.phones.pairKey(sealed.Code, sealed.Name, pub)
+	} else {
+		err = errPairCode
+	}
+	switch {
+	case errors.Is(err, errPairCode):
+		if s.phones.shouldWarn() {
+			s.events.Add(events.LevelWarn, "security", "A phone tried to pair with a wrong, used or expired code from "+clientIP(r), nil)
+		}
+		writeError(w, http.StatusUnauthorized, "unauthorized", errPairCode.Error())
+		return
+	case errors.Is(err, errPhonesFull):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not pair the phone")
+		return
+	}
+	s.events.Add(events.LevelInfo, "security", fmt.Sprintf("Phone %q paired with its own key (encrypted) from %s", ph.Name, clientIP(r)), nil)
+	s.pushPhones()
+	reply, _ := json.Marshal(map[string]string{"id": ph.ID, "name": ph.Name, "home": s.homeName})
+	writeJSON(w, http.StatusOK, map[string]string{"id": ph.ID, "box": b64.EncodeToString(seal(key, reply, []byte(secLabelPaired), pub))})
+}
+
 // removePhone ends a phone's token at once, with the admin PIN.
 func (s *Server) removePhone(w http.ResponseWriter, r *http.Request) {
 	var b body
@@ -415,6 +565,7 @@ func (s *Server) removePhone(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 		return
 	}
+	s.sessions.dropPhone(r.PathValue("id"))
 	s.events.Add(events.LevelInfo, "security", fmt.Sprintf("Phone %q removed by %s", name, who(r)), nil)
 	s.pushPhones()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

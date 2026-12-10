@@ -68,6 +68,7 @@ Coduri HTTP standardizate:
    - Ce face un telefon apare în jurnal cu numele lui, de exemplu `System DISARMED by phone "Pixel 8" (192.168.0.50)`.
    - `SMARTHOME_API_TOKEN` rămâne valabil, ca aplicația de acum să meargă până trece pe împerechere.
    - Tokenurile nu expiră. Expirarea și rolurile rămân în planul JWT de la punctul 1 (Faza 5).
+   - Un telefon care aduce propria cheie se împerechează în schimb pe canalul criptat (§2.3) și nu primește niciun token.
 4. **Media / Imagini (fără Bearer token în URL):**
    - **Mobil (React Native):** `<Image source={{ uri, headers: { Authorization: "Bearer <access_token>" } }} />` → **zero tokenuri în URL**.
    - **Browser Kiosk:** cookie-ul `HttpOnly` de sesiune este trimis automat de Chromium pe același origin → **zero tokenuri în URL**.
@@ -82,6 +83,49 @@ Coduri HTTP standardizate:
 | `admin` | **Administrare sistem** | Toate permisiunile + management utilizatori API și configurații runtime permise. |
 
 ---
+
+### 2.3 Canalul criptat telefon ↔ Pi — implementat (`internal/api/securechan.go`)
+
+**Scop.** Nimeni din Wi-Fi-ul casei nu poate citi, schimba sau retrimite ce schimbă telefonul cu Pi-ul, iar telefonul știe că vorbește cu Pi-ul lui și nu cu un aparat care se dă drept el. Totul rămâne local: nu e nevoie de internet, certificate sau server extern. Cheile se fac pe Pi și pe telefon, iar cheia publică a Pi-ului ajunge la telefon doar prin codul QR de pe ecran. Fiecare apartament are Pi-ul lui, cu cheia lui. Un telefon împerecheat cu un apartament nu poate deschide altul.
+
+**Primitive.** X25519, HKDF-SHA256, XChaCha20-Poly1305 (nonce aleator de 24 de octeți), base64url fără padding (`b64`). `‖` înseamnă octeți lipiți. `seal(k, text, aad) = nonce ‖ criptotext ‖ tag`. Etichetele (`smarthome/v1/…`) sunt octeții ASCII exacți. Clientul de referință, testat pe un hub real, e [`clients/secure-channel/secureChannel.ts`](../clients/secure-channel/secureChannel.ts), iar pașii pentru aplicație sunt în [MOBILE_ENCRYPTED_CHANNEL.md](./MOBILE_ENCRYPTED_CHANNEL.md).
+
+**Chei.**
+- Pi: `data/hub_key` (X25519, `0600`), făcută o singură dată. Dacă se pierde, telefoanele trebuie împerecheate din nou. Un fișier care există, dar nu poate fi citit, nu e înlocuit niciodată: hub-ul folosește atunci o cheie doar până la restart și scrie motivul în jurnal.
+- Telefon: câte o pereche X25519 pentru fiecare casă, în SecureStore. Cheia secretă nu iese niciodată de pe telefon.
+- Cheia comună telefon–Pi: `K = HKDF(sha256, X25519(secret, publicCelălalt), salt gol, "smarthome/v1/static" ‖ hubPub ‖ phonePub, 32)`.
+- Codul QR primește câmpul `"key": b64(hubPub)`. Aplicațiile care nu îl folosesc îl ignoră.
+
+**1. Împerechere: `POST /api/pair`**
+- Cerere: `{"pub": b64(phonePub), "box": b64(seal(K, {"code","name"}, "smarthome/v1/pair" ‖ phonePub))}`.
+- Răspuns `200`: `{"id", "box": b64(seal(K, {"id","name","home"}, "smarthome/v1/paired" ‖ phonePub))}`. Telefonul acceptă doar dacă `box` se deschide cu `K` și `id`-ul din interior e același.
+- `401`: cod greșit, folosit sau expirat. Un `box` care nu se deschide nu consumă codul.
+- `409`: casa are deja 20 de telefoane. O împerechere nouă cu aceeași cheie păstrează locul telefonului.
+
+**2. Sesiune: `POST /api/s/hello`**
+- Cerere: `{"id", "n": b64(32 octeți aleatori), "e": b64(ePhone), "box": b64(seal(K, "hello", "smarthome/v1/hello" ‖ id ‖ n ‖ e))}`. `ePhone` e o cheie X25519 de unică folosință.
+- Răspuns `200`: `{"sid": b64(16 o.), "n": b64(nh), "e": b64(eHub), "box": b64(seal(K, "ok", "smarthome/v1/hello-ok" ‖ id ‖ n ‖ e ‖ sid ‖ nh ‖ eHub))}`. Telefonul verifică `box`, deci Pi-ul și-a dovedit cheia.
+- Cheia sesiunii: `SK = HKDF(sha256, K ‖ X25519(ePhone, eHub), n ‖ nh, "smarthome/v1/session" ‖ sid ‖ e ‖ eHub, 32)`. Cheile de unică folosință fac ca traficul înregistrat azi să rămână sigilat și dacă o cheie se scurge mai târziu.
+- `401`: telefonul nu (mai) e împerecheat. Aplicația scoate casa și cere o împerechere nouă.
+- O sesiune expiră după 12 ore nefolosită și oricum după 24 de ore. Un telefon are cel mult 4 sesiuni, iar hub-ul cel mult 64.
+
+**3. Cereri: `POST /api/s`**
+- Corp text: `b64(sid ‖ seq ‖ seal(SK, {"m":"GET"|"POST","p":"/api/…","b":<JSON opțional>}, "smarthome/v1/req" ‖ sid ‖ seq))`. `seq` are 8 octeți big-endian, începe de la 1 și crește. Fiecare valoare merge o singură dată, în orice ordine, în fereastra ultimelor 64.
+- Răspuns `200`, corp text: `b64(seal(SK, lungime(4 o.) ‖ {"s": status, "t": content-type} ‖ corp, "smarthome/v1/res" ‖ sid ‖ seq))`. `status` și `corp` sunt exact ce ar fi răspuns ruta direct, inclusiv erorile ei (de exemplu `409` la PIN greșit).
+- Erori din afara sigiliului, fără date: `401 session_expired` (hello nou, apoi aceeași cerere), `401 phone_removed`, `400 bad_envelope` (sigiliu greșit, `seq` folosit deja, cale invalidă), `413`.
+- Ajunge la orice rută `/api/…` GET sau POST de mai jos, ca telefonul respectiv, fără token. Excepții, cu `403` în interior: `/api/pair`, `/api/auth/*`, `/api/kiosk/*`, `/api/phones/pairing`, `/api/s*`, `/api/stream` și `/api/camera.mjpg`. Camera se citește cadru cu cadru, prin `GET /api/camera.jpg`. O cerere are cel mult 64 KiB, un răspuns cel mult 8 MiB.
+
+**4. Stream live: `POST /api/s/stream`**
+- Corpul e un envelope ca la §3, cu `{"m":"GET","p":"/api/stream"}`. Răspunsul e `text/event-stream`.
+- Fiecare mesaj SSE de la §3.4 (textul `event: …\ndata: …\n\n`) vine ca `data: b64(seal(SK, mesaj, "smarthome/v1/sse" ‖ sid ‖ seq ‖ n))`, unde `n` are 8 octeți: 1, 2, 3…
+- Un cadru care nu se deschide înseamnă reconectare. Stream-ul se închide în clipa în care telefonul e scos.
+
+**5. Modul „doar criptat”: `SMARTHOME_ENCRYPTED_ONLY=true` (sau `-encrypted-only`)**
+- Din rețea, API-ul răspunde doar la `GET /api/health`, la `POST /api/pair` cu cheie și la `/api/s/*`. Restul primește `403 encrypted_only`.
+- Tokenurile, inclusiv `SMARTHOME_API_TOKEN` și împerecherea cu token, merg doar de pe Pi.
+- Se pornește după ce aplicația mobilă trece pe canalul criptat. Până atunci, telefoanele cu token apar în dashboard ca „Not encrypted”.
+
+**Ce nu acoperă:** accesul fizic la Pi (cine citește `data/hub_key` ca root) sau la un telefon deblocat. Din rețea se vede doar că telefonul vorbește cu Pi-ul, cât și când, nu și ce.
 
 ## 3. Specificația Rutelor API
 

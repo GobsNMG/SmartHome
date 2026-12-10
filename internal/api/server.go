@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"crypto/ecdh"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -59,6 +61,9 @@ type ServerConfig struct {
 	// which home this is, and the listen addresses (loopback left out).
 	HomeName string
 	Addrs    []string
+	// EncryptedOnly: from the network, only the encrypted channel opens the
+	// API (securechan.go); tokens then work from the Pi itself only.
+	EncryptedOnly bool
 }
 
 type Server struct {
@@ -79,6 +84,9 @@ type Server struct {
 	phones      *phoneAuth
 	homeName    string
 	listenAddrs []string
+	hubKey      *ecdh.PrivateKey // the Pi's own key for the encrypted channel
+	sessions    *secSessions
+	secureOnly  bool
 }
 
 func NewServer(cfg ServerConfig) *Server {
@@ -90,10 +98,11 @@ func NewServer(cfg ServerConfig) *Server {
 	if sse == nil {
 		sse = NewSSEHub(20)
 	}
-	kioskStore, phoneStore := "", ""
+	kioskStore, phoneStore, keyStore := "", "", ""
 	if cfg.DataDir != "" {
 		kioskStore = filepath.Join(cfg.DataDir, "kiosk_sessions.json")
 		phoneStore = filepath.Join(cfg.DataDir, "phones.json")
+		keyStore = filepath.Join(cfg.DataDir, "hub_key")
 	}
 	homeName := cfg.HomeName
 	if homeName == "" {
@@ -116,6 +125,9 @@ func NewServer(cfg ServerConfig) *Server {
 		phones:      newPhoneAuth(phoneStore),
 		homeName:    homeName,
 		listenAddrs: cfg.Addrs,
+		hubKey:      loadHubKey(keyStore),
+		sessions:    newSecSessions(),
+		secureOnly:  cfg.EncryptedOnly,
 	}
 }
 
@@ -175,6 +187,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/pair", s.withJSONDeadline(s.pairPhone))
 	mux.HandleFunc("POST /api/phones/pairing", s.withJSONDeadline(s.onlyFromThePi(s.startPairing)))
 	mux.HandleFunc("POST /api/phones/{id}/remove", s.withJSONDeadline(s.removePhone))
+
+	// The encrypted channel (securechan.go): a session, then any route above
+	// or below sealed inside POST /api/s, and the live stream sealed.
+	mux.HandleFunc("POST /api/s/hello", s.withJSONDeadline(s.secHello))
+	mux.HandleFunc("POST /api/s", s.withJSONDeadline(s.tunnel(mux)))
+	mux.HandleFunc("POST /api/s/stream", s.secStream)
 
 	// Monitoring endpoints (Bearer-authenticated; no loopback bypass).
 	mux.HandleFunc("GET /api/state", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
@@ -435,6 +453,12 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 
 // stream sends hello, state, event, and heartbeat messages over SSE.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
+	s.streamWith(w, r, func(msg []byte) []byte { return msg }, func() bool { return true })
+}
+
+// streamWith runs a stream, passing every message through frame (the
+// encrypted stream seals it) and ending it once alive says no.
+func (s *Server) streamWith(w http.ResponseWriter, r *http.Request, frame func([]byte) []byte, alive func() bool) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "internal_error", "streaming unsupported")
@@ -464,7 +488,8 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	helloB, _ := json.Marshal(helloPayload)
 	stateB, _ := json.Marshal(st)
-	if _, err := fmt.Fprintf(w, "retry: 2000\nevent: hello\ndata: %s\n\nevent: state\ndata: %s\n\n", helloB, stateB); err != nil {
+	start := [][]byte{[]byte("retry: 2000\n"), frame(fmt.Appendf(nil, "event: hello\ndata: %s\n\n", helloB)), frame(fmt.Appendf(nil, "event: state\ndata: %s\n\n", stateB))}
+	if _, err := w.Write(bytes.Join(start, nil)); err != nil {
 		return
 	}
 	fl.Flush()
@@ -476,13 +501,19 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case msg := <-c:
-			if _, err := w.Write(msg); err != nil {
+			if !alive() {
+				return
+			}
+			if _, err := w.Write(frame(msg)); err != nil {
 				return
 			}
 		case now := <-ping.C:
+			if !alive() {
+				return
+			}
 			s.renewKiosk(r)
 			hb, _ := json.Marshal(map[string]string{"ts": now.UTC().Format(time.RFC3339)})
-			if _, err := fmt.Fprintf(w, "event: heartbeat\ndata: %s\n\n", hb); err != nil {
+			if _, err := w.Write(frame(fmt.Appendf(nil, "event: heartbeat\ndata: %s\n\n", hb))); err != nil {
 				return
 			}
 		}
@@ -564,6 +595,15 @@ const dashboardCSP = "default-src 'self'; script-src 'self'; style-src 'self'; s
 // of a token.
 // Static frontend files (GET/HEAD on non-/api/* paths) are served without
 // Bearer auth so the browser can load the UI shell and authenticate via header.
+// ownProof lists the POST routes that need no token: each carries its own proof.
+var ownProof = map[string]bool{
+	"/api/auth/kiosk-session": true,
+	"/api/pair":               true,
+	"/api/s/hello":            true,
+	"/api/s":                  true,
+	"/api/s/stream":           true,
+}
+
 func (s *Server) secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -578,10 +618,13 @@ func (s *Server) secure(next http.Handler) http.Handler {
 			// Bearer token, from anywhere, or the kiosk session cookie, from the
 			// Pi itself: loopback alone opens nothing.
 			if r.URL.Path != "/api/health" || r.Method != http.MethodGet {
-				// The two routes that carry their own one-time secret instead:
-				// the screen's kiosk secret and a phone's pairing code.
-				ok := r.Method == http.MethodPost && (r.URL.Path == "/api/auth/kiosk-session" || r.URL.Path == "/api/pair")
+				// The routes that carry their own proof instead: the screen's
+				// kiosk secret, a phone's pairing code, and the encrypted channel.
+				ok := r.Method == http.MethodPost && ownProof[r.URL.Path]
 				switch {
+				case !ok && s.secureOnly && !isLoopback(r):
+					writeError(w, http.StatusForbidden, "encrypted_only", "this home answers phones only over the encrypted channel: update the app")
+					return
 				case ok:
 				case r.Header.Get("Authorization") != "":
 					// A token that is sent must be right: no falling back to the cookie.
