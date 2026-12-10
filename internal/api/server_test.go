@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"image"
 	"image/jpeg"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"smarthome/internal/camera"
@@ -88,6 +90,11 @@ func newFixture(t *testing.T, withSim bool, maxSSE, maxMJPEG int) *apiFixture {
 	}
 
 	mon := monitor.NewCollector("test", withSim, dir)
+	webFS := fstest.MapFS{
+		"index.html":        {Data: []byte("<!doctype html><div id=\"root\"></div>")},
+		"favicon.svg":       {Data: []byte("<svg></svg>")},
+		"assets/app-123.js": {Data: []byte("console.log('ok');")},
+	}
 	apiSrv := NewServer(ServerConfig{
 		Home:        h,
 		Events:      ev,
@@ -99,6 +106,8 @@ func newFixture(t *testing.T, withSim bool, maxSSE, maxMJPEG int) *apiFixture {
 		SnapDir:     snapDir,
 		BearerToken: testBearerToken,
 		MaxMJPEG:    maxMJPEG,
+		WebFS:       webFS,
+		WebVersion:  "abcdef123456",
 	})
 	ts := httptest.NewServer(apiSrv.Handler())
 	t.Cleanup(ts.Close)
@@ -352,4 +361,193 @@ func TestEndToEndSimulatorGasAlertNeverOpensDoor(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("gas emergency was not triggered by simulator: %+v", f.home.State())
+}
+
+func TestStaticWebServingStrictCSPAndAPISeparation(t *testing.T) {
+	f := newFixture(t, false, 5, 2)
+
+	// 1. Static dashboard index is publicly readable with no-cache and strict CSP.
+	res, err := http.Get(f.srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `<div id="root">`) {
+		t.Fatalf("GET /: status=%d body=%q", res.StatusCode, string(body))
+	}
+	if cc := res.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("GET / Cache-Control=%q, want no-cache", cc)
+	}
+	csp := res.Header.Get("Content-Security-Policy")
+	for _, must := range []string{"script-src 'self'", "img-src 'self' blob:", "frame-ancestors 'none'"} {
+		if !strings.Contains(csp, must) {
+			t.Fatalf("CSP %q missing %q", csp, must)
+		}
+	}
+
+	// 2. Hashed static asset gets immutable caching.
+	res, err = http.Get(f.srv.URL + "/assets/app-123.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
+		t.Fatalf("GET /assets/app-123.js: status=%d cc=%q", res.StatusCode, res.Header.Get("Cache-Control"))
+	}
+
+	// 3. Mutating method on static route returns 405.
+	res, err = http.Post(f.srv.URL+"/", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST / got %d, want 405", res.StatusCode)
+	}
+
+	// 4. Unknown /api/* without auth returns 401 JSON (never index.html).
+	res, err = http.Get(f.srv.URL + "/api/does-not-exist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized || strings.Contains(string(body), "<html") {
+		t.Fatalf("unauth unknown API: status=%d body=%q", res.StatusCode, string(body))
+	}
+
+	// 5. Unknown /api/* (including Phase 5 /api/history) WITH valid Bearer returns 404 JSON (never index.html).
+	for _, p := range []string{"/api/does-not-exist", "/api/history"} {
+		res, err = http.DefaultClient.Do(authReq(http.MethodGet, f.srv.URL+p, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ = io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != http.StatusNotFound || !strings.Contains(res.Header.Get("Content-Type"), "application/json") || strings.Contains(string(body), "<html") {
+			t.Fatalf("auth %s: status=%d ct=%q body=%q", p, res.StatusCode, res.Header.Get("Content-Type"), string(body))
+		}
+	}
+
+	// 6. SSE hello includes the embedded web version hash.
+	res, err = http.DefaultClient.Do(authReq(http.MethodGet, f.srv.URL+"/api/stream", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	sc := bufio.NewScanner(res.Body)
+	sc.Buffer(nil, 1<<20)
+	var helloData string
+	for range 6 {
+		if !sc.Scan() {
+			break
+		}
+		line := sc.Text()
+		if strings.HasPrefix(line, "data: ") && helloData == "" {
+			helloData = strings.TrimPrefix(line, "data: ")
+		}
+	}
+	if !strings.Contains(helloData, `"web":"abcdef123456"`) {
+		t.Fatalf("SSE hello missing web hash: %q", helloData)
+	}
+}
+
+func TestDashboardControlEndpointsEndToEnd(t *testing.T) {
+	f := newFixture(t, true, 5, 2)
+
+	// Wait for simulator telemetry online.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.home.State().Link.Online {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !f.home.State().Link.Online {
+		t.Fatal("simulator telemetry did not come online")
+	}
+
+	mustPost := func(path, payload string, wantStatus int) map[string]any {
+		t.Helper()
+		res, err := http.DefaultClient.Do(authReq(http.MethodPost, f.srv.URL+path, []byte(payload)))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer res.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		if res.StatusCode != wantStatus {
+			t.Fatalf("POST %s got %d (want %d), body=%v", path, res.StatusCode, wantStatus, out)
+		}
+		return out
+	}
+
+	// Door unlock & lock.
+	mustPost("/api/door/unlock", `{}`, http.StatusOK)
+	mustPost("/api/door/lock", `{}`, http.StatusOK)
+
+	// Security arm, wrong PIN disarm (409), correct PIN disarm (200).
+	mustPost("/api/security/arm", `{}`, http.StatusOK)
+	if f.home.State().Security.Mode != "AWAY" {
+		t.Fatalf("expected AWAY mode after arm, got %s", f.home.State().Security.Mode)
+	}
+	mustPost("/api/security/disarm", `{"pin":"000000"}`, http.StatusConflict)
+	mustPost("/api/security/disarm", `{"pin":"849201"}`, http.StatusOK)
+	if f.home.State().Security.Mode != "HOME" {
+		t.Fatalf("expected HOME mode after disarm, got %s", f.home.State().Security.Mode)
+	}
+
+	// Security lockdown engage & release (with PIN) + ack + replay/spoof self-tests.
+	mustPost("/api/security/lockdown", `{"on":true}`, http.StatusOK)
+	mustPost("/api/security/lockdown", `{"on":false,"pin":"849201"}`, http.StatusOK)
+	mustPost("/api/security/ack", `{}`, http.StatusOK)
+	for _, kind := range []string{"replay", "spoof"} {
+		out := mustPost("/api/security/test", `{"kind":"`+kind+`"}`, http.StatusOK)
+		if v, _ := out["verdict"].(string); v == "" {
+			t.Fatalf("security test %s returned empty verdict: %v", kind, out)
+		}
+	}
+
+	// Appliances patch (light dimmer, ac setpoint/mode, fan speed).
+	mustPost("/api/appliances/light-living", `{"on":true,"level":60}`, http.StatusOK)
+	mustPost("/api/appliances/ac-living", `{"on":true,"target":23.5,"mode":"cool"}`, http.StatusOK)
+	mustPost("/api/appliances/fan-kitchen", `{"on":true,"level":2}`, http.StatusOK)
+	if f.home.State().PowerW <= 0 {
+		t.Fatalf("expected positive power_w after turning appliances on, got %v", f.home.State().PowerW)
+	}
+
+	// Users enroll + simulated RFID scan + disable/enable + delete.
+	mustPost("/api/users/enroll", `{"name":"Alice","pin":"849201"}`, http.StatusOK)
+	if f.home.State().Enroll == nil || f.home.State().Enroll.Name != "Alice" {
+		t.Fatalf("expected enroll active for Alice, got %+v", f.home.State().Enroll)
+	}
+	mustPost("/api/sim/rfid", `{"tag":"A1B2C3D4"}`, http.StatusOK)
+	deadline = time.Now().Add(3 * time.Second)
+	var userID string
+	for time.Now().Before(deadline) {
+		users := f.home.State().Users
+		if len(users) == 1 {
+			userID = users[0].ID
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if userID == "" {
+		t.Fatalf("expected enrolled user after simulated RFID scan, got %+v", f.home.State().Users)
+	}
+	mustPost("/api/users/"+userID+"/enable", `{"on":false,"pin":"849201"}`, http.StatusOK)
+	mustPost("/api/users/"+userID+"/enable", `{"on":true,"pin":"849201"}`, http.StatusOK)
+	mustPost("/api/users/"+userID+"/delete", `{"pin":"849201"}`, http.StatusOK)
+	if len(f.home.State().Users) != 0 {
+		t.Fatalf("expected 0 users after delete, got %+v", f.home.State().Users)
+	}
+
+	// Cancel enroll endpoint & sim motion endpoint.
+	mustPost("/api/users/enroll", `{"name":"Bob","pin":"849201"}`, http.StatusOK)
+	mustPost("/api/users/enroll/cancel", `{}`, http.StatusOK)
+	if f.home.State().Enroll != nil {
+		t.Fatalf("expected enroll cleared after cancel, got %+v", f.home.State().Enroll)
+	}
+	mustPost("/api/sim/motion", `{}`, http.StatusOK)
 }

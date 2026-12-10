@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -46,6 +47,8 @@ type ServerConfig struct {
 	SnapDir     string
 	BearerToken string
 	MaxMJPEG    int
+	WebFS       fs.FS
+	WebVersion  string
 }
 
 type Server struct {
@@ -60,6 +63,8 @@ type Server struct {
 	bearerToken string
 	maxMJPEG    int32
 	mjpegActive atomic.Int32
+	webFS       fs.FS
+	webVersion  string
 }
 
 func NewServer(cfg ServerConfig) *Server {
@@ -82,6 +87,8 @@ func NewServer(cfg ServerConfig) *Server {
 		snapDir:     filepath.Clean(cfg.SnapDir),
 		bearerToken: cfg.BearerToken,
 		maxMJPEG:    int32(maxMJPEG),
+		webFS:       cfg.WebFS,
+		webVersion:  cfg.WebVersion,
 	}
 }
 
@@ -194,6 +201,25 @@ func (s *Server) Handler() http.Handler {
 		}
 		return s.sim.Inject(r.PathValue("kind"), arg)
 	})))
+
+	// Unmatched /api/* routes MUST always return JSON 404 and never fall back to index.html.
+	mux.HandleFunc("/api/", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "API endpoint not found")
+	}))
+
+	// Embedded static dashboard (web/dist) served exclusively for non-/api/* paths
+	// (method GET/HEAD is enforced by secure() middleware; method-less "/" stays
+	// strictly less specific than "/api/" in Go's ServeMux).
+	if s.webFS != nil {
+		static := http.FileServerFS(s.webFS)
+		mux.Handle("/", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
+				writeError(w, http.StatusNotFound, "not_found", "API endpoint not found")
+				return
+			}
+			static.ServeHTTP(w, r)
+		}))
+	}
 
 	return s.secure(mux)
 }
@@ -360,10 +386,14 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 
 	st := s.BuildState()
-	helloB, _ := json.Marshal(map[string]any{
+	helloPayload := map[string]any{
 		"server_time": time.Now().UTC().Format(time.RFC3339),
 		"sim":         st.Sim,
-	})
+	}
+	if s.webVersion != "" {
+		helloPayload["web"] = s.webVersion
+	}
+	helloB, _ := json.Marshal(helloPayload)
 	stateB, _ := json.Marshal(st)
 	if _, err := fmt.Fprintf(w, "retry: 2000\nevent: hello\ndata: %s\n\nevent: state\ndata: %s\n\n", helloB, stateB); err != nil {
 		return
@@ -446,33 +476,58 @@ func (s *Server) acquireMJPEG() bool {
 	}
 }
 
+// dashboardCSP restricts all executable scripts, stylesheets, fonts, and
+// connections to same-origin ('self'). Two narrow exceptions are justified:
+//   - img-src 'self' blob: allows authenticated fetch() Blob URL rendering of
+//     /api/camera.mjpg, /api/camera.jpg, and /api/snapshots/{name} without URL tokens;
+//   - style-src-attr 'unsafe-inline' allows dynamic runtime element positioning
+//     (AI bounding boxes, progress meters, dock indicator) while style-src-elem 'self'
+//     still blocks all <style> tag injection.
+const dashboardCSP = "default-src 'self'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
 // secure enforces baseline security headers, strict Bearer authentication
-// without any loopback bypass or query-string token support, and CSRF guard on
-// mutating requests.
+// without any loopback bypass or query-string token support on all /api/*
+// routes (except public GET /api/health), and CSRF guard on mutating requests.
+// Static frontend files (GET/HEAD on non-/api/* paths) are served without
+// Bearer auth so the browser can load the UI shell and authenticate via header.
 func (s *Server) secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			h.Set("Cache-Control", "no-store")
-		}
 
-		// Only GET /api/health is public; every other /api/* route requires
-		// Authorization: Bearer <token> regardless of source IP (no loopback bypass).
-		if r.URL.Path != "/api/health" || r.Method != http.MethodGet {
-			authHdr := r.Header.Get("Authorization")
-			tok, hasBearer := strings.CutPrefix(authHdr, "Bearer ")
-			if s.bearerToken == "" || !hasBearer || subtle.ConstantTimeCompare([]byte(tok), []byte(s.bearerToken)) != 1 {
-				writeError(w, http.StatusUnauthorized, "unauthorized", "valid Authorization: Bearer token required")
+		isAPI := strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api"
+		if isAPI {
+			h.Set("Cache-Control", "no-store")
+			// Only GET /api/health is public; every other /api/* route requires
+			// Authorization: Bearer <token> regardless of source IP (no loopback bypass).
+			if r.URL.Path != "/api/health" || r.Method != http.MethodGet {
+				authHdr := r.Header.Get("Authorization")
+				tok, hasBearer := strings.CutPrefix(authHdr, "Bearer ")
+				if s.bearerToken == "" || !hasBearer || subtle.ConstantTimeCompare([]byte(tok), []byte(s.bearerToken)) != 1 {
+					writeError(w, http.StatusUnauthorized, "unauthorized", "valid Authorization: Bearer token required")
+					return
+				}
+			}
+			if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Smarthome") != "1" {
+				writeError(w, http.StatusForbidden, "forbidden", "missing X-Smarthome header")
 				return
 			}
+			next.ServeHTTP(w, r)
+			return
 		}
 
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Smarthome") != "1" {
-			writeError(w, http.StatusForbidden, "forbidden", "missing X-Smarthome header")
+		// Non-API static frontend route: read-only GET/HEAD only, strict CSP.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET and HEAD are allowed on static routes")
 			return
+		}
+		h.Set("Content-Security-Policy", dashboardCSP)
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			h.Set("Cache-Control", "no-cache")
 		}
 		next.ServeHTTP(w, r)
 	})

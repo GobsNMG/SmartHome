@@ -22,6 +22,7 @@ import (
 	"smarthome/internal/hub"
 	"smarthome/internal/monitor"
 	"smarthome/internal/serial"
+	"smarthome/web"
 )
 
 func main() {
@@ -121,6 +122,12 @@ func main() {
 		}
 	}
 
+	webFS, err := web.FS()
+	if err != nil {
+		log.Fatalf("web assets: %v", err)
+	}
+	webVer := web.HashFS(webFS)
+
 	mon := monitor.NewCollector(cfg.Env, cfg.Sim, cfg.DataDir)
 	srv := api.NewServer(api.ServerConfig{
 		Home:        home,
@@ -133,6 +140,8 @@ func main() {
 		SnapDir:     snapDir,
 		BearerToken: cfg.APIToken,
 		MaxMJPEG:    cfg.MaxMJPEG,
+		WebFS:       webFS,
+		WebVersion:  webVer,
 	})
 
 	go link.Run(ctx)
