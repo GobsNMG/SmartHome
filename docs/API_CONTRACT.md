@@ -61,7 +61,14 @@ Coduri HTTP standardizate:
    - Sesiunea se reînnoiește la fiecare cerere și la fiecare heartbeat SSE și expiră după 7 zile nefolosită. Rezistă la restartul hub-ului: pe disc stau doar hash-uri (`data/kiosk_sessions.json`, `0600`), cel mult 4 sesiuni.
    - Toate mutațiile prin cookie necesită în plus header-ul `X-Smarthome: 1` (protecție CSRF).
    - Până la RBAC (Faza 5), sesiunea kiosk are aceleași drepturi ca tokenul.
-3. **Media / Imagini (fără Bearer token în URL):**
+3. **Telefoane împerecheate prin cod QR — implementat (`internal/api/phones.go`):**
+   - Fiecare telefon primește propriul token (256 de biți), pe care îl trimite ca `Authorization: Bearer <token>`, la fel ca `SMARTHOME_API_TOKEN` azi. Restul API-ului nu se schimbă.
+   - Codul QR apare doar pe ecranul Pi-ului (Users → Phones → Add phone), după PIN-ul de admin. Codul din el merge o singură dată și cel mult 2 minute; un cod nou îl anulează pe cel de dinainte.
+   - Hub-ul ține pe disc doar hash-ul SHA-256 al fiecărui token (`data/phones.json`, `0600`), cel mult 20 de telefoane. Un telefon scos din listă (cu PIN) primește `401` de la următoarea cerere.
+   - Ce face un telefon apare în jurnal cu numele lui, de exemplu `System DISARMED by phone "Pixel 8" (192.168.0.50)`.
+   - `SMARTHOME_API_TOKEN` rămâne valabil, ca aplicația de acum să meargă până trece pe împerechere.
+   - Tokenurile nu expiră. Expirarea și rolurile rămân în planul JWT de la punctul 1 (Faza 5).
+4. **Media / Imagini (fără Bearer token în URL):**
    - **Mobil (React Native):** `<Image source={{ uri, headers: { Authorization: "Bearer <access_token>" } }} />` → **zero tokenuri în URL**.
    - **Browser Kiosk:** cookie-ul `HttpOnly` de sesiune este trimis automat de Chromium pe același origin → **zero tokenuri în URL**.
    - **Fallback punctual (doar dacă un client media nu poate seta headere/cookie):** `POST /api/auth/media-ticket` emite un ticket opac de unică folosință / TTL `30s` cu scope strict `camera:read` (niciodată tokenul principal), mascat din toate logurile HTTP.
@@ -95,6 +102,36 @@ Coduri HTTP standardizate:
 ---
 
 ### 3.2 Autentificare și Sesiune
+
+#### Împerecherea unui telefon (implementat)
+
+Pașii aplicației mobile, pentru o casă sau pentru mai multe (un hub pe locuință, într-un complex):
+
+1. Scanează codul QR (de exemplu cu `expo-camera`). Conținutul e JSON:
+   ```json
+   {"type": "smarthome-pair", "v": 1, "home": "Apartament 12", "hubs": ["http://192.168.0.103:8080"], "code": "<22 de caractere>"}
+   ```
+   Orice alt `type` sau alt `v` înseamnă că nu e un cod Smart Home. `hubs` are una sau mai multe adrese (LAN, VPN), în ordinea în care merită încercate.
+2. Trimite `POST {hub}/api/pair` cu `Content-Type: application/json`, `X-Smarthome: 1` și corpul `{"code": "…", "name": "<numele telefonului>"}`.
+3. Păstrează răspunsul în `expo-secure-store`, niciodată în `AsyncStorage`: `{home, hubs, token, id}` pentru fiecare casă. Pentru mai multe case, aplicația ține o listă de astfel de intrări.
+4. Folosește `token` ca `Authorization: Bearer` pentru toate cererile către acel hub. La `401`, tokenul nu mai e valabil (telefonul a fost scos): aplicația îl șterge și cere o nouă scanare.
+
+#### `POST /api/pair` (implementat)
+- **Auth:** codul din QR, în corp, plus `X-Smarthome: 1`. E singura rută pe care un telefon o apelează fără token.
+- **Corp:** `{"code": "…", "name": "Pixel 8"}`. Numele are cel mult 40 de caractere; lipsă, devine `Phone`.
+- **Răspuns `200 OK`:** `{"token": "…", "id": "ph_…", "name": "Pixel 8", "home": "Apartament 12"}`. Tokenul apare doar aici, o singură dată.
+- **Erori:** `401` cod greșit, folosit sau expirat (eveniment de securitate, cel mult unul la 30 s), `409` sunt deja 20 de telefoane.
+
+#### `POST /api/phones/pairing` (implementat, doar ecranul Pi-ului)
+- **Auth:** sesiunea kiosk sau token, `X-Smarthome: 1` și PIN-ul de admin: `{"pin": "…"}`; doar de pe Pi (loopback), altfel `403`.
+- **Răspuns `200 OK`:** `{"home", "hubs", "expires_at", "payload", "qr": {"size", "path"}}`. `payload` e textul din QR; `qr.path` e desenul lui ca date de cale SVG, pe care dashboard-ul îl desenează singur.
+- **Erori:** `409` PIN greșit (cu blocarea obișnuită după 5 încercări) sau hub-ul ascultă doar pe `127.0.0.1`, deci niciun telefon nu l-ar putea găsi.
+
+#### `POST /api/phones/{id}/remove` (implementat)
+- **Auth:** token sau sesiunea kiosk, `X-Smarthome: 1` și PIN-ul de admin.
+- **Efect:** tokenul telefonului nu mai e acceptat. `404` dacă nu există, `409` PIN greșit.
+
+Lista telefoanelor vine în `GET /api/state` și în evenimentele SSE `state`: `"home": "Apartament 12"` și `"phones": [{"id", "name", "paired", "last_seen"}]`, fără tokenuri sau hash-uri. `last_seen` se actualizează cel mult o dată pe minut.
 
 #### `POST /api/auth/login`
 - **Auth:** Public.

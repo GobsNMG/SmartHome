@@ -120,7 +120,15 @@ export interface HubState {
     age_ms: number;
   };
   sim: boolean;
+  /** This home's name, and the phones paired with it (internal/api/phones.go). */
+  home?: string;
+  phones?: Phone[];
 }
+
+export type Phone = { id: string; name: string; paired: string; last_seen: string };
+
+/** The page runs on the Pi's own screen (kiosk.sh opens it on loopback). */
+export const ON_PI = typeof location !== "undefined" && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 
 export class ApiError extends Error {
   readonly status: number;

@@ -55,6 +55,10 @@ type ServerConfig struct {
 	// in with, readable by KioskGroup ("" = off; see kiosk_session.go).
 	KioskBootstrap string
 	KioskGroup     string
+	// HomeName and Addrs go into the QR code phones pair with (phones.go):
+	// which home this is, and the listen addresses (loopback left out).
+	HomeName string
+	Addrs    []string
 }
 
 type Server struct {
@@ -72,6 +76,9 @@ type Server struct {
 	webFS       fs.FS
 	webVersion  string
 	kiosk       *kioskAuth
+	phones      *phoneAuth
+	homeName    string
+	listenAddrs []string
 }
 
 func NewServer(cfg ServerConfig) *Server {
@@ -83,9 +90,14 @@ func NewServer(cfg ServerConfig) *Server {
 	if sse == nil {
 		sse = NewSSEHub(20)
 	}
-	kioskStore := ""
+	kioskStore, phoneStore := "", ""
 	if cfg.DataDir != "" {
 		kioskStore = filepath.Join(cfg.DataDir, "kiosk_sessions.json")
+		phoneStore = filepath.Join(cfg.DataDir, "phones.json")
+	}
+	homeName := cfg.HomeName
+	if homeName == "" {
+		homeName = "Smart Home"
 	}
 	return &Server{
 		home:        cfg.Home,
@@ -101,6 +113,9 @@ func NewServer(cfg ServerConfig) *Server {
 		webFS:       cfg.WebFS,
 		webVersion:  cfg.WebVersion,
 		kiosk:       newKioskAuth(cfg.KioskBootstrap, cfg.KioskGroup, kioskStore),
+		phones:      newPhoneAuth(phoneStore),
+		homeName:    homeName,
+		listenAddrs: cfg.Addrs,
 	}
 }
 
@@ -120,13 +135,16 @@ func NewHTTPServer(addr string, handler http.Handler) *http.Server {
 type StatePayload struct {
 	hub.State
 	System *monitor.Snapshot `json:"system,omitempty"`
+	// Home is this home's name; Phones the phones paired with it (no tokens).
+	Home   string      `json:"home"`
+	Phones []PhoneInfo `json:"phones"`
 }
 
 // BuildState produces the unified state payload shared by GET /api/state and
 // SSE state pushes.
 func (s *Server) BuildState() StatePayload {
 	st := s.home.State()
-	payload := StatePayload{State: st}
+	payload := StatePayload{State: st, Home: s.homeName, Phones: s.phones.list()}
 	if s.mon != nil {
 		port := s.serialPort
 		if st.Sim {
@@ -152,6 +170,11 @@ func (s *Server) Handler() http.Handler {
 
 	// The Pi's own screen trades its one-time secret for a session cookie.
 	mux.HandleFunc("POST /api/auth/kiosk-session", s.withJSONDeadline(s.openKioskSession))
+	// A phone trades the code of the QR on the Pi's screen for its own token;
+	// the screen shows that QR, and any client removes a phone, with the PIN.
+	mux.HandleFunc("POST /api/pair", s.withJSONDeadline(s.pairPhone))
+	mux.HandleFunc("POST /api/phones/pairing", s.withJSONDeadline(s.onlyFromThePi(s.startPairing)))
+	mux.HandleFunc("POST /api/phones/{id}/remove", s.withJSONDeadline(s.removePhone))
 
 	// Monitoring endpoints (Bearer-authenticated; no loopback bypass).
 	mux.HandleFunc("GET /api/state", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
@@ -323,9 +346,16 @@ func (s *Server) onlyFromThePi(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) bearerAuthorized(r *http.Request) bool {
+// bearerAuthorized lets in SMARTHOME_API_TOKEN or a paired phone's own token.
+func (s *Server) bearerAuthorized(r *http.Request) (*http.Request, bool) {
 	tok, hasBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	return s.bearerToken != "" && hasBearer && subtle.ConstantTimeCompare([]byte(tok), []byte(s.bearerToken)) == 1
+	if !hasBearer {
+		return r, false
+	}
+	if s.bearerToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.bearerToken)) == 1 {
+		return r, true
+	}
+	return s.phoneAuthorized(r, tok)
 }
 
 func clientIP(r *http.Request) string {
@@ -337,6 +367,9 @@ func clientIP(r *http.Request) string {
 }
 
 func who(r *http.Request) string {
+	if name, ok := r.Context().Value(phoneKey{}).(string); ok {
+		return fmt.Sprintf("phone %q (%s)", name, clientIP(r))
+	}
 	return "api (" + clientIP(r) + ")"
 }
 
@@ -545,12 +578,14 @@ func (s *Server) secure(next http.Handler) http.Handler {
 			// Bearer token, from anywhere, or the kiosk session cookie, from the
 			// Pi itself: loopback alone opens nothing.
 			if r.URL.Path != "/api/health" || r.Method != http.MethodGet {
-				ok := r.Method == http.MethodPost && r.URL.Path == "/api/auth/kiosk-session"
+				// The two routes that carry their own one-time secret instead:
+				// the screen's kiosk secret and a phone's pairing code.
+				ok := r.Method == http.MethodPost && (r.URL.Path == "/api/auth/kiosk-session" || r.URL.Path == "/api/pair")
 				switch {
 				case ok:
 				case r.Header.Get("Authorization") != "":
 					// A token that is sent must be right: no falling back to the cookie.
-					ok = s.bearerAuthorized(r)
+					r, ok = s.bearerAuthorized(r)
 				default:
 					r, ok = s.kioskAuthorized(r)
 				}

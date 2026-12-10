@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -78,6 +80,10 @@ type Config struct {
 	// browser). KioskGroup may read that file: the screen's desktop user.
 	KioskBootstrap string
 	KioskGroup     string
+
+	// HomeName tells this home apart from others: the phone app shows it for
+	// each hub it pairs with (one hub per home, many homes in a complex).
+	HomeName string
 }
 
 // Addrs lists the addresses to listen on: Addr holds one, or several
@@ -110,6 +116,7 @@ func Defaults() Config {
 		TempAlarmAbove:  40,  // Fire alarm at >= 40°C
 		RFIDAuthority:   "pi",
 		CameraEnabled:   true,
+		HomeName:        "Smart Home",
 		CamWidth:        640,
 		CamHeight:       480,
 		CamFPS:          10,
@@ -154,6 +161,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	if v := strings.TrimSpace(getenv("SMARTHOME_KIOSK_GROUP")); v != "" {
 		cfg.KioskGroup = v
 	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_HOME_NAME")); v != "" {
+		cfg.HomeName = v
+	}
 
 	fs := flag.NewFlagSet("smarthome", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -181,6 +191,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.IntVar(&cfg.MaxMJPEG, "max-mjpeg", cfg.MaxMJPEG, "maximum simultaneous MJPEG camera streams")
 	fs.StringVar(&cfg.KioskBootstrap, "kiosk-bootstrap", cfg.KioskBootstrap, `file for the one-time secret the Pi's screen signs in with ("" = off)`)
 	fs.StringVar(&cfg.KioskGroup, "kiosk-group", cfg.KioskGroup, "group that may read the kiosk secret (the screen's desktop user)")
+	fs.StringVar(&cfg.HomeName, "home-name", cfg.HomeName, "name of this home, shown on the phones paired with it")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -232,6 +243,10 @@ func (c Config) Validate() error {
 	}
 	if c.KioskGroup != "" && c.KioskBootstrap == "" {
 		return errors.New("kiosk-group needs kiosk-bootstrap")
+	}
+	if n := utf8.RuneCountInString(c.HomeName); strings.TrimSpace(c.HomeName) != c.HomeName || n == 0 || n > 40 ||
+		strings.ContainsFunc(c.HomeName, unicode.IsControl) {
+		return fmt.Errorf("home name must be 1 to 40 characters, got %q", c.HomeName)
 	}
 	if c.Baud <= 0 {
 		return fmt.Errorf("invalid baud rate %d", c.Baud)
@@ -295,10 +310,10 @@ func (c Config) Validate() error {
 // RedactedSummary returns a log-safe summary containing zero secret values.
 func (c Config) RedactedSummary() string {
 	return fmt.Sprintf(
-		"env=%s addr=%s sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q",
+		"env=%s addr=%s sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q home=%q",
 		c.Env, c.Addr, c.Sim, c.SerialPort, c.Baud, c.SigMode,
 		secretState(c.SigKey), secretState(c.PIN), secretState(c.APIToken),
-		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG, c.KioskBootstrap,
+		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG, c.KioskBootstrap, c.HomeName,
 	)
 }
 

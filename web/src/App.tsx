@@ -18,7 +18,7 @@ import { UsersView } from "@/components/smart-home/users-view";
 import "@/components/smart-home/smart-home.css";
 import { useDragScroll } from "@/lib/drag-scroll";
 import {
-  AuthProvider, KIOSK_SESSION, api, fetchHealth, fmtClock, fmtTime, hasKioskSession, openKioskSession, setActiveCredential,
+  AuthProvider, KIOSK_SESSION, ON_PI, api, fetchHealth, fmtClock, fmtTime, hasKioskSession, openKioskSession, setActiveCredential,
   snapshotURL, statusChips, useHub, useNow, type Credential, type HealthResponse, type HubEvent, type HubState,
 } from "@/lib/hub";
 
@@ -42,12 +42,9 @@ function routeFromHash(): ViewId {
   return VIEWS.find((v) => v.id === id)?.id ?? (id === "appliances" ? "devices" : "home");
 }
 
-/**
- * The page is on the Pi's own screen: kiosk.sh opens it on the loopback
- * address. There it signs in by itself, keeps its history one page long and
- * offers to close the app.
- */
-const ON_PI = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+// On the Pi's own screen (ON_PI: kiosk.sh opens the page on loopback) the
+// page signs in by itself, keeps its history one page long and offers to
+// close the app.
 
 /**
  * The one-time secret kiosk.sh put in the address (#kiosk-bootstrap=…), taken

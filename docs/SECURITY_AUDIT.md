@@ -21,6 +21,8 @@
 | **SEC-11** | **MEDIU** | `SmartHome/raspberry-server/backend` (`CORS_ORIGINS="*"` cu `allow_credentials=True`) | **CORS permisiv incompatibil cu credențiale** + lipsă rate limiting pe `/api/auth/login` și lipsă revocare token la schimbare parolă/logout. | A05:2021 / API8:2023 | În backend-ul Go: CORS implicit dezactivat (deny-by-default), activabil doar cu listă explicită de origini permise, niciodată `*` cu `Allow-Credentials: true` (Faza 6). |
 | **SEC-12** | **MEDIU** | `HackAtlonACIEE/home.go` (`HashPIN`) | **Hash PIN cu SHA-256 rapid și salt static** (`"smarthome-pin:"`). | A02:2021 | Migrare verificare PIN și parole utilizatori la **Argon2id** (sau `bcrypt` cost `>= 12`, adaptat timpului de execuție pe Cortex-A72 ~150–250ms) cu salt aleatoriu per secret (Faza 5). |
 
+**Stare SEC-02 (10 decembrie 2026): parțial.** Fiecare telefon își poate lua propriul token, dintr-un cod QR afișat pe ecranul Pi-ului după PIN-ul de admin, și poate fi scos separat, fără să-i afecteze pe ceilalți. Pe disc stau doar hash-uri, iar tokenurile nu apar în URL. Tokenul comun rămâne valabil până când aplicația mobilă trece pe împerechere, iar tokenurile nu expiră: expirarea și rolurile rămân în Faza 5. Detalii în [API_CONTRACT.md](./API_CONTRACT.md) §2.1 și §3.2.
+
 ---
 
 ## 2. Evaluare OWASP Sintetică
