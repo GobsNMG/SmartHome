@@ -23,7 +23,7 @@ export function ConnectView({
     e.preventDefault();
     const candidate = value.trim();
     if (!candidate) {
-      setError("Enter the SmartHome API Bearer token.");
+      setError("Enter the SmartHome API Bearer token");
       return;
     }
     setBusy(true);
@@ -74,7 +74,7 @@ export function ConnectView({
                 type={reveal ? "text" : "password"}
                 value={value}
                 onChange={(e) => setValue(e.target.value)}
-                placeholder="Paste Bearer token…"
+                placeholder="Bearer token"
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
