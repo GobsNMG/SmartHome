@@ -242,6 +242,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/kiosk/close", s.withJSONDeadline(s.onlyFromThePi(s.act(func(r *http.Request, b body) error {
 		return s.home.CloseKiosk(b.PIN, who(r))
 	}))))
+	// The dashboard on the Pi's screen locks its own touch; the hub checks the PIN that unlocks it.
+	mux.HandleFunc("POST /api/kiosk/unlock", s.withJSONDeadline(s.onlyFromThePi(s.act(func(r *http.Request, b body) error {
+		return s.home.UnlockKiosk(b.PIN, who(r))
+	}))))
 	mux.HandleFunc("POST /api/security/ack", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { s.home.Acknowledge(who(r)); return nil })))
 	mux.HandleFunc("POST /api/security/test", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
 		var b body

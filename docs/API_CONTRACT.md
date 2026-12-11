@@ -255,6 +255,12 @@ Lista telefoanelor vine în `GET /api/state` și în evenimentele SSE `state`: `
 - **Auth:** token sau sesiunea kiosk, `X-Smarthome: 1` și PIN-ul de admin: `{"pin": "…"}`; doar de pe Pi (loopback), altfel `403`.
 - **Efect:** hub-ul verifică PIN-ul (`409` dacă e greșit) și scrie evenimentul; dashboard-ul își închide apoi singur fereastra (`window.close()`). Hub-ul nu trimite semnale altor procese.
 
+#### `POST /api/kiosk/unlock` (implementat)
+- **Auth:** la fel ca `POST /api/kiosk/close`: doar de pe Pi (loopback), cu PIN-ul de admin `{"pin": "…"}`.
+- **Efect:** hub-ul verifică PIN-ul (`409` dacă e greșit; după 5 greșeli, blocat un minut) și scrie evenimentul. Ușa nu se schimbă.
+- **Blocarea atingerii** o face dashboard-ul, doar pe ecranul Pi-ului. Datele rămân vizibile și se actualizează, dar răspunde doar lacătul din dreapta sus. Se blochează la pornire, când ușa se încuie după o deschidere, la lockdown, după 2 minute fără atingeri cu ușa încuiată, sau din lacăt. Alarmele apar și se pot confirma și cu atingerea blocată. Hub-ul nu refuză cererile unui ecran blocat: blocarea oprește atingerile, nu un program care rulează pe Pi.
+- `GET /api/state` are în plus `security.pin_set`. Fără PIN configurat, atingerea nu se blochează, pentru că nu ar mai putea fi deblocată.
+
 ---
 
 ### 3.3 Stare Live și Monitorizare

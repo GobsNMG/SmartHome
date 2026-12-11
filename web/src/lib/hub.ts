@@ -103,6 +103,8 @@ export interface HubState {
     intruder: { at: string; reason: string; snapshot?: string } | null;
     gas_emergency: boolean;
     heat_alarm: boolean;
+    /** The hub has an admin PIN to check. */
+    pin_set?: boolean;
   };
   appliances: Appliance[];
   power_w: number;

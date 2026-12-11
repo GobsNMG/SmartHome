@@ -16,6 +16,7 @@ import { HomeView } from "@/components/smart-home/home-view";
 import { LogView } from "@/components/smart-home/log-view";
 import { AuthImg, Status, ViewHead } from "@/components/smart-home/parts";
 import { SecurityView } from "@/components/smart-home/security-view";
+import { LockButton, useTouchLock } from "@/components/smart-home/touch-lock";
 import { UsersView } from "@/components/smart-home/users-view";
 import "@/components/smart-home/smart-home.css";
 import { useDragScroll } from "@/lib/drag-scroll";
@@ -312,6 +313,16 @@ function SmartHome({
     },
     onUnauthorized,
   );
+  const { available, locked, lock, unlock } = useTouchLock(state);
+  const pressLock = async () => {
+    if (!locked) return lock();
+    const pin = await askPIN("PIN to unlock touch");
+    if (!pin) return;
+    run(async () => {
+      await api("/api/kiosk/unlock", { pin });
+      unlock();
+    });
+  };
   const [view, setView] = useState<ViewId>(routeFromHash);
   const [alerts, setAlerts] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
@@ -373,28 +384,29 @@ function SmartHome({
           <div className="gd-top-actions">
             <Clock />
             <button type="button" className="gd-icon-button" title={theme === "light" ? "Dark theme" : "Light theme"}
-              aria-label={theme === "light" ? "Switch to the dark theme" : "Switch to the light theme"} onClick={toggleTheme}>
+              aria-label={theme === "light" ? "Switch to the dark theme" : "Switch to the light theme"} inert={locked} onClick={toggleTheme}>
               {theme === "light" ? <Moon aria-hidden="true" /> : <Sun aria-hidden="true" />}
             </button>
             <button type="button" className="gd-icon-button gd-notices" aria-label={unread ? `Alerts, ${unread} new` : "Alerts"}
-              onClick={() => { setUnread(0); setAlerts(true); }}>
+              inert={locked} onClick={() => { setUnread(0); setAlerts(true); }}>
               <Bell aria-hidden="true" />{unread > 0 && <i aria-hidden="true" />}
             </button>
             {credential.kind === "token" && (
               <button type="button" className="gd-icon-button" title="Disconnect session" aria-label="Disconnect session"
-                onClick={onDisconnect}>
+                inert={locked} onClick={onDisconnect}>
                 <LogOut aria-hidden="true" />
               </button>
             )}
             {ON_PI && (
-              <button type="button" className="gd-icon-button" title="Close the app" aria-label="Close the app" onClick={closeApp}>
+              <button type="button" className="gd-icon-button" title="Close the app" aria-label="Close the app" inert={locked} onClick={closeApp}>
                 <Power aria-hidden="true" />
               </button>
             )}
+            {available && <LockButton locked={locked} onPress={pressLock} />}
           </div>
         </header>
 
-        <div className="gd-stage-wrap">
+        <div className="gd-stage-wrap" inert={locked}>
           <GlassDock items={dock} active={view} side select={select} label="Rooms and tools" />
           <main className="gd-stage">
             <div className="gd-stage-scroll" ref={scroll}>
@@ -407,7 +419,7 @@ function SmartHome({
           </main>
           <GlassDock items={dock} active={view} select={select} label="Views" />
         </div>
-        <footer className="gd-footer">
+        <footer className="gd-footer" inert={locked}>
           <span>Smart Home Hub · everything stays on the Pi</span>
           <a href="https://unsplash.com/photos/e0oJLc5FYsg" target="_blank" rel="noreferrer">
             Photo by GoodLifeConstruction<ArrowUpRight aria-hidden="true" />

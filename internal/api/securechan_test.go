@@ -354,7 +354,7 @@ func TestTunnelKeepsTheScreensRoutesOnThePi(t *testing.T) {
 	p := newPhoneFixture(t, "")
 	ph := pairedPhone(t, p, "Pixel 8")
 	ph.from = fromThePi // even a phone that reaches the Pi as 127.0.0.1
-	for _, path := range []string{"/api/phones/pairing", "/api/kiosk/close", "/api/pair", "/api/auth/kiosk-session", "/api/%70air", "/api/s", "/api/s/hello", "/api/stream", "/api/camera.mjpg"} {
+	for _, path := range []string{"/api/phones/pairing", "/api/kiosk/close", "/api/kiosk/unlock", "/api/pair", "/api/auth/kiosk-session", "/api/%70air", "/api/s", "/api/s/hello", "/api/stream", "/api/camera.mjpg"} {
 		if r := ph.call(http.MethodPost, path, `{"pin":"849201"}`); r.Status != http.StatusForbidden {
 			t.Errorf("%s through the tunnel: %d %s", path, r.Status, r.Body)
 		}

@@ -276,13 +276,18 @@ func TestKioskSecretReadableByTheKioskGroup(t *testing.T) {
 	}
 }
 
-// The dashboard closes itself on the Pi's screen once the hub has checked
-// the admin PIN; from anywhere else the hub refuses.
-func TestCloseKioskOnlyFromThePiWithThePIN(t *testing.T) {
+// The dashboard closes or unlocks itself on the Pi's screen once the hub has
+// checked the admin PIN; from anywhere else the hub refuses.
+func TestKioskPINActionsOnlyFromThePi(t *testing.T) {
+	t.Run("close", func(t *testing.T) { testKioskPINAction(t, "/api/kiosk/close", "closed by") })
+	t.Run("unlock", func(t *testing.T) { testKioskPINAction(t, "/api/kiosk/unlock", "unlocked with the PIN") })
+}
+
+func testKioskPINAction(t *testing.T, path, event string) {
 	k := newKioskFixture(t, "")
 	token := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+testBearerToken) }
 	closeWith := func(pin, from string, set func(*http.Request)) int {
-		return k.do(http.MethodPost, "/api/kiosk/close", `{"pin":"`+pin+`"}`, from, set).Code
+		return k.do(http.MethodPost, path, `{"pin":"`+pin+`"}`, from, set).Code
 	}
 	if code := closeWith("849201", fromThePi, nil); code != http.StatusUnauthorized {
 		t.Fatalf("no token: status %d", code)
@@ -296,7 +301,7 @@ func TestCloseKioskOnlyFromThePiWithThePIN(t *testing.T) {
 	if code := closeWith("849201", fromThePi, token); code != http.StatusOK {
 		t.Fatalf("token and PIN: status %d", code)
 	}
-	if e := k.f.ev.Query(0, 1, "", false)[0]; !strings.Contains(e.Msg, "closed by") {
+	if e := k.f.ev.Query(0, 1, "", false)[0]; !strings.Contains(e.Msg, event) {
 		t.Fatalf("event %q", e.Msg)
 	}
 	if code := closeWith("849201", fromThePi, withCookie(k.signIn(t))); code != http.StatusOK {

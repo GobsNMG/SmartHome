@@ -891,6 +891,17 @@ func (h *Home) CloseKiosk(pin, by string) error {
 	})
 }
 
+// UnlockKiosk gives the locked touch back on the Pi's screen (the door stays as it is).
+func (h *Home) UnlockKiosk(pin, by string) error {
+	return h.do(func() error {
+		if err := h.checkPINLocked(pin); err != nil {
+			return err
+		}
+		h.events.Add(events.LevelInfo, "security", "Touch on the Pi's screen was unlocked with the PIN by "+by, nil)
+		return nil
+	})
+}
+
 func (h *Home) SetLockdown(on bool, pin, by string) error {
 	return h.do(func() error {
 		if on {
@@ -1071,6 +1082,7 @@ type SecurityView struct {
 	PersonAgoMs  int64      `json:"person_ago_ms"`
 	GasEmergency bool       `json:"gas_emergency"`
 	HeatAlarm    bool       `json:"heat_alarm"`
+	PINSet       bool       `json:"pin_set"` // without one the touch on the Pi's screen never locks
 }
 
 func ago(now, t time.Time) int64 {
@@ -1142,6 +1154,7 @@ func (h *Home) State() State {
 		PersonAgoMs:  ago(now, h.personAt),
 		GasEmergency: h.gasEmergency,
 		HeatAlarm:    h.heatAlarm,
+		PINSet:       h.cfg.PINConfigured,
 	}
 	if h.mode == "AWAY" && !h.armed {
 		s.Security.ArmInS = int(time.Until(h.armAt).Seconds()) + 1

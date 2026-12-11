@@ -377,8 +377,7 @@
   .gd-logo { inline-size: 32px; block-size: 32px; }
   .gd-logo svg { width: 16px; height: 16px; }
   /* At 800px the statuses need the room of the name when the bar holds four
-     buttons (theme, alerts, disconnect, close: the token typed on the Pi's
-     screen), so the logo stands alone. The kiosk session has three. */
+     buttons (theme, alerts, close, padlock), so the logo stands alone. */
   .gd-top:has(.gd-top-actions > button:nth-of-type(4)) .gd-brand > div { display: none; }
   .gd-top .gd-icon-button { min-inline-size: 40px; min-block-size: 40px; }
   .gd-stage-wrap { margin-block-start: 8px; margin-inline-start: 62px; }
