@@ -144,18 +144,23 @@ func TestEncryptedOnly(t *testing.T) {
 	}
 }
 
-func TestEnergyPrices(t *testing.T) {
-	base := map[string]string{"SMARTHOME_API_TOKEN": testAPIToken}
-	if cfg, err := Load([]string{"-sim"}, envMap(base)); err != nil || !cfg.EnergyPrices {
-		t.Fatalf("default: %v %v", cfg.EnergyPrices, err)
-	}
-	base["SMARTHOME_ENERGY_PRICES"] = "false"
-	if cfg, err := Load([]string{"-sim"}, envMap(base)); err != nil || cfg.EnergyPrices {
-		t.Fatalf("from the env: %v %v", cfg.EnergyPrices, err)
-	}
-	base["SMARTHOME_ENERGY_PRICES"] = "nu"
-	if _, err := Load([]string{"-sim"}, envMap(base)); err == nil {
-		t.Fatal("a value that is not true or false was accepted")
+func TestDownloadsCanBeTurnedOff(t *testing.T) {
+	for name, get := range map[string]func(Config) bool{
+		"SMARTHOME_ENERGY_PRICES": func(c Config) bool { return c.EnergyPrices },
+		"SMARTHOME_WEATHER":       func(c Config) bool { return c.Weather },
+	} {
+		base := map[string]string{"SMARTHOME_API_TOKEN": testAPIToken}
+		if cfg, err := Load([]string{"-sim"}, envMap(base)); err != nil || !get(cfg) {
+			t.Fatalf("%s, default: %v %v", name, get(cfg), err)
+		}
+		base[name] = "false"
+		if cfg, err := Load([]string{"-sim"}, envMap(base)); err != nil || get(cfg) {
+			t.Fatalf("%s from the env: %v %v", name, get(cfg), err)
+		}
+		base[name] = "nu"
+		if _, err := Load([]string{"-sim"}, envMap(base)); err == nil {
+			t.Fatalf("%s: a value that is not true or false was accepted", name)
+		}
 	}
 }
 

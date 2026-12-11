@@ -23,12 +23,21 @@
 .gd-top-actions { align-items: center; }
 .sh-chips { display: flex; align-items: center; justify-content: center; gap: 16px; min-inline-size: 0; overflow: hidden; }
 .sh-chips .gd-status { flex: none; font-size: 12px; }
+/* The weather outside: the sky on the left, then the humidity and the wind,
+   each an icon beside two short lines. */
+.sh-weather { flex: 1; display: flex; align-items: center; gap: 32px; margin: 0; padding: 0 0 0 12px; list-style: none; }
+.sh-weather li { flex: none; display: flex; align-items: center; gap: 8px; }
+.sh-weather svg { flex: none; width: 22px; height: 22px; }
+.sh-weather span { display: grid; white-space: nowrap; }
+.sh-weather b { font-size: 14px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.sh-weather small { color: var(--gd-muted); font-size: 11px; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .sh-clock { padding-inline: 8px; font-size: 16px; font-weight: 600; }
 @media (min-width: 761px) {
   .sh-top { grid-template-columns: auto minmax(0, 1fr) auto; }
 }
 @media (max-width: 760px) {
   .sh-chips { grid-area: 2 / 1 / 3 / -1; justify-content: flex-start; overflow-x: auto; }
+  .sh-chips .sh-weather { gap: 16px; padding: 0; }
 }
 
 /* The live dot: it blinks once for every signed frame from the Arduino. */

@@ -18,11 +18,12 @@ import { AuthImg, Status, ViewHead } from "@/components/smart-home/parts";
 import { SecurityView } from "@/components/smart-home/security-view";
 import { LockButton, useTouchLock } from "@/components/smart-home/touch-lock";
 import { UsersView } from "@/components/smart-home/users-view";
+import { WeatherStrip } from "@/components/smart-home/weather-strip";
 import "@/components/smart-home/smart-home.css";
 import { useDragScroll } from "@/lib/drag-scroll";
 import {
-  AuthProvider, KIOSK_SESSION, ON_PI, api, fetchHealth, fmtClock, fmtTime, hasKioskSession, openKioskSession, setActiveCredential,
-  signInWithPIN, snapshotURL, statusChips, useHub, useNow,
+  AuthProvider, KIOSK_SESSION, ON_PI, api, fetchHealth, fmtClock, fmtTime, hasKioskSession, linkTrouble, openKioskSession, setActiveCredential,
+  signInWithPIN, snapshotURL, useHub, useNow,
   type BuildingState, type Credential, type HealthResponse, type HubEvent, type HubState,
 } from "@/lib/hub";
 
@@ -366,6 +367,7 @@ function SmartHome({
     });
   }, { scope: content, dependencies: [view, ready, reduced], revertOnUpdate: true });
 
+  const trouble = linkTrouble(state, connected);
   const online = connected && !!state?.link.online;
   const alarm = !!state && (!!state.security.intruder || state.security.gas_emergency || state.security.heat_alarm);
   const dock: DockItem<ViewId>[] = VIEWS.map((v) => ({ ...v, alert: v.id === "security" && alarm }));
@@ -378,8 +380,9 @@ function SmartHome({
             <span className="gd-logo" aria-hidden="true"><House /></span>
             <div><strong>Smart Home</strong><small>{state?.sim ? "Simulator" : "Raspberry Pi hub"}</small></div>
           </div>
-          <div className="sh-chips" role="status" aria-label="Hub status">
-            {statusChips(state, connected).map((c) => <Status key={c.key} tone={c.tone} tick={c.tick}>{c.text}</Status>)}
+          {/* The weather, unless the figures below cannot be trusted. */}
+          <div className="sh-chips">
+            {trouble ? <span role="status"><Status tone={trouble.tone}>{trouble.text}</Status></span> : <WeatherStrip />}
           </div>
           <div className="gd-top-actions">
             <Clock />
@@ -421,6 +424,9 @@ function SmartHome({
         </div>
         <footer className="gd-footer" inert={locked}>
           <span>Smart Home Hub · everything stays on the Pi</span>
+          <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">
+            Weather by Open-Meteo<ArrowUpRight aria-hidden="true" />
+          </a>
           <a href="https://unsplash.com/photos/e0oJLc5FYsg" target="_blank" rel="noreferrer">
             Photo by GoodLifeConstruction<ArrowUpRight aria-hidden="true" />
           </a>

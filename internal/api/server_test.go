@@ -136,6 +136,25 @@ func authReq(method, url string, body []byte) *http.Request {
 	return req
 }
 
+func TestWeatherNeedsTheToken(t *testing.T) {
+	f := newFixture(t, false, 10, 4)
+	for want, get := range map[int]func() (*http.Response, error){
+		http.StatusOK: func() (*http.Response, error) {
+			return http.DefaultClient.Do(authReq(http.MethodGet, f.srv.URL+"/api/weather", nil))
+		},
+		http.StatusUnauthorized: func() (*http.Response, error) { return http.Get(f.srv.URL + "/api/weather") },
+	} {
+		res, err := get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("status %d, want %d", res.StatusCode, want)
+		}
+	}
+}
+
 func TestEnergyReport(t *testing.T) {
 	f := newFixture(t, false, 10, 4)
 	for query, want := range map[string]int{"": 24, "?range=today": 24, "?range=7d": 7, "?range=30d": 30} {

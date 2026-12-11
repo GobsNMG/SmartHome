@@ -621,6 +621,23 @@ Proiectarea e în [BUILDING.md](./BUILDING.md).
 
 `price_source` e `market`, `simulated` (fără internet sau cu `SMARTHOME_ENERGY_PRICES=false`) sau `mixed`. Prețurile se păstrează în `data/prices.json`, deci merg și fără internet cât timp ziua e deja descărcată. Hub-ul cere doar țara și zilele; nu trimite nimic despre casă. Datele de piață sunt oferite de energy-charts.info doar pentru uz privat și intern.
 
+### 3.12 Vremea (implementat, `internal/weather`)
+
+#### `GET /api/weather`
+- **Auth:** token, sesiunea kiosk sau canalul criptat.
+- **Răspuns `200 OK`:**
+```json
+{
+  "place": "Galați",
+  "now": {"t": "2026-12-11T12:00:00+02:00", "temp": 1.4, "code": 3, "day": true, "humidity": 87, "wind": 12.5},
+  "today": {"min": -0.5, "max": 5.1},
+  "fetched": "2026-12-11T12:20:00+02:00"
+}
+```
+- **`code`:** codul WMO al vremii (0 senin, 3 înnorat, 45 ceață, 61 ploaie, 71 ninsoare, 95 furtună). **`humidity`:** umiditatea de afară, în %. **`wind`:** vântul, în km/h. **`today`:** minima și maxima zilei, în °C.
+- Fără `now`, hub-ul nu are prognoză pentru ora asta: nu a avut încă internet sau `SMARTHOME_WEATHER=false`.
+- Sursa e [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, gratuit pentru uz necomercial). Hub-ul cere prognoza cel mult o dată pe oră, doar cât se uită cineva, și trimite doar coordonatele orașului. O păstrează 7 zile în `data/weather.json`, deci merge și fără internet.
+
 ## 4. Aliniere Tipuri TypeScript (`SmarHomeApp/mobile`)
 
 Tipurile din `SmarHomeApp/mobile/src/types/` vor fi sincronizate în Faza 7 cu acest contract:

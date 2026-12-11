@@ -25,6 +25,7 @@ import (
 	"smarthome/internal/hub"
 	"smarthome/internal/monitor"
 	"smarthome/internal/serial"
+	"smarthome/internal/weather"
 )
 
 const (
@@ -46,7 +47,8 @@ type ServerConfig struct {
 	Cam         *camera.Camera
 	Sim         *serial.SimArduino
 	Monitor     *monitor.Collector
-	Energy      *energy.Energy // nil = no energy reports
+	Energy      *energy.Energy   // nil = no energy reports
+	Weather     *weather.Weather // nil = no forecast
 	SerialPort  string
 	SnapDir     string
 	BearerToken string
@@ -76,6 +78,7 @@ type Server struct {
 	sim         *serial.SimArduino
 	mon         *monitor.Collector
 	energy      *energy.Energy
+	weather     *weather.Weather
 	serialPort  string
 	snapDir     string
 	bearerToken string
@@ -124,6 +127,7 @@ func NewServer(cfg ServerConfig) *Server {
 		sim:         cfg.Sim,
 		mon:         cfg.Monitor,
 		energy:      cfg.Energy,
+		weather:     cfg.Weather,
 		serialPort:  cfg.SerialPort,
 		snapDir:     filepath.Clean(cfg.SnapDir),
 		bearerToken: cfg.BearerToken,
@@ -224,6 +228,8 @@ func (s *Server) Handler() http.Handler {
 
 	// Solar panels, consumption and the hourly price (internal/energy).
 	mux.HandleFunc("GET /api/energy", s.withJSONDeadline(s.energyReport))
+	// The forecast of the top bar (internal/weather).
+	mux.HandleFunc("GET /api/weather", s.withJSONDeadline(s.weatherReport))
 
 	// Camera & snapshot endpoints (Bearer-authenticated; no ?token= in URL).
 	mux.HandleFunc("GET /api/camera.mjpg", s.mjpeg)
@@ -455,6 +461,15 @@ func (s *Server) energyReport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+// weatherReport answers GET /api/weather; without "now" there is no forecast.
+func (s *Server) weatherReport(w http.ResponseWriter, r *http.Request) {
+	var report weather.Report
+	if s.weather != nil {
+		report = s.weather.Report(time.Now())
 	}
 	writeJSON(w, http.StatusOK, report)
 }

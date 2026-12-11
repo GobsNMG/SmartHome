@@ -24,6 +24,7 @@ import (
 	"smarthome/internal/hub"
 	"smarthome/internal/monitor"
 	"smarthome/internal/serial"
+	"smarthome/internal/weather"
 	"smarthome/web"
 )
 
@@ -97,6 +98,13 @@ func main() {
 		MarketPrices: cfg.EnergyPrices,
 	})
 	defer power.Close()
+	var forecast *weather.Weather
+	if cfg.Weather {
+		forecast = weather.Open(weather.Config{
+			Place: energy.Place, Latitude: energy.Latitude, Longitude: energy.Longitude,
+			Path: filepath.Join(cfg.DataDir, "weather.json"),
+		})
+	}
 	if !cfg.Sim {
 		// The simulated homes ask for the prices only once somebody looks.
 		power.WantPrices()
@@ -155,6 +163,7 @@ func main() {
 		Sim:         simA,
 		Monitor:     mon,
 		Energy:      power,
+		Weather:     forecast,
 		SerialPort:  cfg.SerialPort,
 		SnapDir:     snapDir,
 		BearerToken: cfg.APIToken,

@@ -12,11 +12,16 @@ const (
 	// PanelsKWp is the size of the mock roof.
 	PanelsKWp = 5.0
 
-	latitude  = 45.44 // Galați
-	longitude = 28.05
-	tilt      = 35.0 // facing south
+	tilt = 35.0 // facing south
 	// Inverter, wiring, dust and heat.
 	performance = 0.82
+)
+
+// The house: the middle of the city is close enough.
+const (
+	Place     = "Galați"
+	Latitude  = 45.44
+	Longitude = 28.05
 )
 
 // solarWatts is what the mock panels give at t.
@@ -28,10 +33,10 @@ func solarWatts(t time.Time) float64 {
 	b := 2 * math.Pi * (day - 81) / 364
 	eqTime := 9.87*math.Sin(2*b) - 7.53*math.Cos(b) - 1.5*math.Sin(b) // minutes
 	minutes := float64(u.Hour()*60+u.Minute()) + float64(u.Second())/60
-	solar := minutes + 4*longitude + eqTime
+	solar := minutes + 4*Longitude + eqTime
 	hour := (solar/60 - 12) * 15 * rad
 
-	lat := latitude * rad
+	lat := Latitude * rad
 	sinEl := math.Sin(lat)*math.Sin(decl) + math.Cos(lat)*math.Cos(decl)*math.Cos(hour)
 	if sinEl <= 0.01 {
 		return 0
