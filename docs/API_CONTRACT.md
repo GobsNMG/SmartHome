@@ -541,7 +541,39 @@ Aceste rute sunt migrate din `HackAtlonACIEE` exclusiv pentru funcționarea pano
 - `POST /api/security/arm`, `POST /api/security/disarm` (PIN), `POST /api/security/lockdown` (PIN la release), `POST /api/security/ack`, `POST /api/security/test` (`kiosk`, `admin`)
 - `POST /api/appliances/{id}` (`kiosk`, `admin`)
 - `POST /api/users/enroll`, `POST /api/users/enroll/cancel`, `POST /api/users/{id}/delete` (PIN), `POST /api/users/{id}/enable` (PIN) (`kiosk`, `admin`)
-- `POST /api/sim/{kind}` (disponibil **doar** când serverul rulează cu `-sim` în mediu non-producție, rol `admin`/`kiosk`)
+- `POST /api/sim/{kind}` (disponibil **doar** când serverul rulează cu `-sim` în mediu non-producție, rol `admin`/`kiosk`). `kind` poate fi: `motion`, `rfid`, `gas` (`{on}`) sau `heat` (`{on}`, 47 °C simulat, care declanșează regula reală de incendiu).
+
+### 3.10 Alarmele blocului (implementat)
+
+Proiectarea e în [BUILDING.md](./BUILDING.md).
+
+**Pe hub-ul apartamentului**
+
+- `GET /api/state` are în plus câmpul `building`, care lipsește dacă blocul nu e configurat: `{linked, building, name, floor, url, online, error?, removed?, alarms: [{kind: "fire"|"gas", floor, since}], test}`. Aplicația mobilă îl poate afișa ca atare. Avertizarea ajunge oricum pe telefon ca alertă obișnuită, pe `GET /api/stream`.
+- `POST /api/building/link {url, code, pin}` → `{ok, building, name, floor}`. Merge doar de pe ecranul Pi-ului, cu PIN-ul casei.
+- `POST /api/building/unlink {pin}`. Merge doar de pe ecranul Pi-ului.
+
+**Pe bloc (`SMARTHOME_MODE=building`), din rețea, doar prin canalul criptat**
+
+- `GET /api/health` → `{"status":"ok","mode":"building",...}`. Hub-ul unui apartament răspunde cu `"mode":"home"`.
+- `GET /api/building/key` → `{name, key}`. Apartamentul verifică amprenta cheii cu ultimele 8 caractere ale codului.
+- `POST /api/pair`, `POST /api/s/hello`, `POST /api/s`, `GET /api/s/stream` funcționează ca la telefoane (§2.3).
+- În tunel:
+  - `POST /api/apt/report {gas, fire, sim}`;
+  - `GET /api/stream` primește evenimentele `warning` `{building, alarms, test}`, fără alarma proprie a apartamentului.
+- Orice altă cerere din rețea primește `403 encrypted_only`.
+
+**Pe bloc, doar de pe ecranul lui** (local, cu cookie-ul primit după PIN)
+
+| Rută | Ce face |
+|---|---|
+| `POST /api/auth/pin-session {pin}` | Deschide sesiunea ecranului. După 5 PIN-uri greșite, ecranul se blochează un minut. |
+| `GET /api/state` | Întoarce `{mode: "building", name, now, url, apartments: [{id, name, floor, linked, last_seen, online, sim, gas, fire}], test, unacked}`. |
+| `GET /api/stream`, `GET /api/events`, `GET /api/alerts` | La fel ca pe hub-ul unui apartament. |
+| `POST /api/building/apartments/code {name, floor, pin}` | Întoarce `{code, name, floor, url, expires_at}`. |
+| `POST /api/building/apartments/{id}/remove {pin}` | Scoate apartamentul din bloc. |
+| `POST /api/building/ack` | Confirmă alarma pe ecranul blocului. |
+| `POST /api/building/test {on}` | Pornește sau oprește testul de alarmă. |
 
 ---
 

@@ -65,6 +65,7 @@ type phone struct {
 	Pub      string    `json:"pub,omitempty"`  // the phone's X25519 public key
 	Paired   time.Time `json:"paired"`
 	LastSeen time.Time `json:"last_seen"`
+	Floor    int       `json:"floor,omitempty"` // an apartment linked to a building (building.go)
 	key      []byte    // the key it shares with this Pi, derived on first use
 }
 
@@ -83,21 +84,30 @@ type PhoneInfo struct {
 	Paired    time.Time `json:"paired"`
 	LastSeen  time.Time `json:"last_seen"`
 	Encrypted bool      `json:"encrypted"` // talks over the encrypted channel
+	Floor     int       `json:"floor,omitempty"`
 }
 
 type phoneAuth struct {
-	mu       sync.Mutex
-	store    string
-	phones   map[string]*phone // by mapKey: token hash or public key
-	code     string            // hash of the one pairing code on show
-	codeEnds time.Time
-	saved    time.Time
-	warned   time.Time
-	now      func() time.Time
+	mu     sync.Mutex
+	store  string
+	phones map[string]*phone   // by mapKey: token hash or public key
+	codes  map[string]pairCode // by hash of the code: one for phones, a few for a building
+	max    int
+	saved  time.Time
+	warned time.Time
+	now    func() time.Time
+}
+
+// pairCode is a pairing code on show. A building's screen names the apartment
+// a code is for (name, floor): the apartment's own name for itself is ignored.
+type pairCode struct {
+	ends  time.Time
+	name  string
+	floor int
 }
 
 func newPhoneAuth(store string) *phoneAuth {
-	p := &phoneAuth{store: store, phones: map[string]*phone{}, now: time.Now}
+	p := &phoneAuth{store: store, phones: map[string]*phone{}, codes: map[string]pairCode{}, max: maxPhones, now: time.Now}
 	if store == "" {
 		return p
 	}
@@ -142,20 +152,48 @@ func (p *phoneAuth) newCode() (string, time.Time, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.code, p.codeEnds = hashSecret(code), p.now().Add(pairCodeTTL)
-	return code, p.codeEnds, nil
+	ends := p.now().Add(pairCodeTTL)
+	p.codes = map[string]pairCode{hashSecret(code): {ends: ends}}
+	return code, ends, nil
 }
 
-// takeCodeLocked spends the pairing code on show: it works once.
-func (p *phoneAuth) takeCodeLocked(code string) error {
-	if p.code == "" || code == "" || !p.now().Before(p.codeEnds) || hashSecret(code) != p.code {
-		return errPairCode
+// addCode shows one more code, for the apartment the building's screen
+// names: up to maxCodes at once, the oldest giving way.
+func (p *phoneAuth) addCode(code, name string, floor int, ttl time.Duration, maxCodes int) time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
+	for h, c := range p.codes {
+		if !now.Before(c.ends) {
+			delete(p.codes, h)
+		}
 	}
-	p.code = ""
-	if len(p.phones) >= maxPhones {
-		return errPhonesFull
+	for len(p.codes) >= maxCodes {
+		oldest := ""
+		for h, c := range p.codes {
+			if oldest == "" || c.ends.Before(p.codes[oldest].ends) {
+				oldest = h
+			}
+		}
+		delete(p.codes, oldest)
 	}
-	return nil
+	ends := now.Add(ttl)
+	p.codes[hashSecret(code)] = pairCode{ends: ends, name: name, floor: floor}
+	return ends
+}
+
+// takeCodeLocked spends a pairing code on show: it works once.
+func (p *phoneAuth) takeCodeLocked(code string) (pairCode, error) {
+	h := hashSecret(code)
+	c, ok := p.codes[h]
+	if code == "" || !ok || !p.now().Before(c.ends) {
+		return pairCode{}, errPairCode
+	}
+	delete(p.codes, h)
+	if len(p.phones) >= p.max {
+		return c, errPhonesFull
+	}
+	return c, nil
 }
 
 func (p *phoneAuth) addLocked(ph *phone) (*phone, error) {
@@ -174,7 +212,7 @@ func (p *phoneAuth) addLocked(ph *phone) (*phone, error) {
 func (p *phoneAuth) pair(code, name string) (string, *phone, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if err := p.takeCodeLocked(code); err != nil {
+	if _, err := p.takeCodeLocked(code); err != nil {
 		return "", nil, err
 	}
 	token, err := randomString(32)
@@ -190,18 +228,38 @@ func (p *phoneAuth) pair(code, name string) (string, *phone, error) {
 func (p *phoneAuth) pairKey(code, name string, pub []byte) (*phone, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if err := p.takeCodeLocked(code); err != nil {
+	c, err := p.takeCodeLocked(code)
+	if c.name != "" {
+		name = c.name
+	}
+	if err != nil {
 		if old, ok := p.phones["k:"+b64.EncodeToString(pub)]; ok && errors.Is(err, errPhonesFull) {
 			return old, nil
 		}
 		return nil, err
 	}
 	if old, ok := p.phones["k:"+b64.EncodeToString(pub)]; ok {
-		old.Name = cleanPhoneName(name)
+		old.Name, old.Floor = cleanPhoneName(name), c.floor
 		p.saveLocked()
 		return old, nil
 	}
-	return p.addLocked(&phone{Name: cleanPhoneName(name), Pub: b64.EncodeToString(pub)})
+	return p.addLocked(&phone{Name: cleanPhoneName(name), Pub: b64.EncodeToString(pub), Floor: c.floor})
+}
+
+// info finds one paired phone (or apartment) by id.
+func (p *phoneAuth) info(id string) (PhoneInfo, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, ph := range p.phones {
+		if ph.ID == id {
+			return ph.infoLocked(), true
+		}
+	}
+	return PhoneInfo{}, false
+}
+
+func (ph *phone) infoLocked() PhoneInfo {
+	return PhoneInfo{ID: ph.ID, Name: ph.Name, Paired: ph.Paired, LastSeen: ph.LastSeen, Encrypted: ph.Pub != "", Floor: ph.Floor}
 }
 
 // keyOf finds a phone that pairs with its own key, and the key it shares
@@ -285,7 +343,7 @@ func (p *phoneAuth) list() []PhoneInfo {
 	defer p.mu.Unlock()
 	out := make([]PhoneInfo, 0, len(p.phones))
 	for _, ph := range p.phones {
-		out = append(out, PhoneInfo{ID: ph.ID, Name: ph.Name, Paired: ph.Paired, LastSeen: ph.LastSeen, Encrypted: ph.Pub != ""})
+		out = append(out, ph.infoLocked())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Paired.Before(out[j].Paired) })
 	return out
@@ -407,7 +465,11 @@ type phoneKey struct{}
 // pushPhones sends the state at once, so the screen's list and its QR dialog
 // follow a pairing even when nothing else changes (no Arduino frames).
 func (s *Server) pushPhones() {
-	if s.sse != nil {
+	switch {
+	case s.sse == nil:
+	case s.bld != nil:
+		s.sse.Broadcast("state", s.buildingState())
+	default:
 		s.sse.Broadcast("state", s.BuildState())
 	}
 }
@@ -544,9 +606,15 @@ func (s *Server) pairPhoneKey(w http.ResponseWriter, r *http.Request, pubText, b
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not pair the phone")
 		return
 	}
-	s.events.Add(events.LevelInfo, "security", fmt.Sprintf("Phone %q paired with its own key (encrypted) from %s", ph.Name, clientIP(r)), nil)
+	msg := fmt.Sprintf("Phone %q paired with its own key (encrypted) from %s", ph.Name, clientIP(r))
+	paired := map[string]any{"id": ph.ID, "name": ph.Name, "home": s.homeName}
+	if s.bld != nil {
+		msg = fmt.Sprintf("%s linked to the building with its own key (encrypted) from %s", where(ph.infoLocked()), clientIP(r))
+		paired["floor"] = ph.Floor
+	}
+	s.events.Add(events.LevelInfo, "security", msg, nil)
 	s.pushPhones()
-	reply, _ := json.Marshal(map[string]string{"id": ph.ID, "name": ph.Name, "home": s.homeName})
+	reply, _ := json.Marshal(paired)
 	writeJSON(w, http.StatusOK, map[string]string{"id": ph.ID, "box": b64.EncodeToString(seal(key, reply, []byte(secLabelPaired), pub))})
 }
 

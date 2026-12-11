@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useGSAP } from "@gsap/react";
 import { gsap } from "gsap";
 import {
-  ArrowUpRight, Bell, Cctv, Flame, House, Lightbulb, LogOut, Moon, Power, ScrollText, Shield, Siren, Sun, ThermometerSun, Users,
+  ArrowUpRight, Bell, Building2, Cctv, Flame, House, Lightbulb, LogOut, Moon, Power, ScrollText, Shield, Siren, Sun, ThermometerSun, Users,
 } from "lucide-react";
 
 import { Dialog, GlassDock, studioPhoto, useNavigationReducedMotion, type DockItem } from "@/components/ui/glassy-dashboard";
 import { ActionsProvider, useActions } from "@/components/smart-home/actions";
+import { BuildingWarning } from "@/components/smart-home/building-link";
+import { BuildingView } from "@/components/smart-home/building-view";
 import { CameraView } from "@/components/smart-home/camera-view";
 import { ConnectView } from "@/components/smart-home/connect-view";
 import { DevicesView } from "@/components/smart-home/devices-view";
@@ -19,7 +21,8 @@ import "@/components/smart-home/smart-home.css";
 import { useDragScroll } from "@/lib/drag-scroll";
 import {
   AuthProvider, KIOSK_SESSION, ON_PI, api, fetchHealth, fmtClock, fmtTime, hasKioskSession, openKioskSession, setActiveCredential,
-  snapshotURL, statusChips, useHub, useNow, type Credential, type HealthResponse, type HubEvent, type HubState,
+  signInWithPIN, snapshotURL, statusChips, useHub, useNow,
+  type BuildingState, type Credential, type HealthResponse, type HubEvent, type HubState,
 } from "@/lib/hub";
 
 gsap.registerPlugin(useGSAP);
@@ -125,6 +128,8 @@ export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   // While the Pi's screen signs in by itself the connect form stays away.
   const [signingIn, setSigningIn] = useState(kioskSignIn !== null);
+  // A home's hub, or a building's alarm hub: the health check says which.
+  const [mode, setMode] = useState<"home" | "building" | null>(null);
 
   useEffect(() => {
     // shadcn/ui components read the theme from the root element.
@@ -132,11 +137,15 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    if (credential) return;
+    if (credential && mode) return;
     let active = true;
     const poll = () => {
       fetchHealth()
-        .then((h) => { if (active) setHealth(h); })
+        .then((h) => {
+          if (!active) return;
+          setHealth(h);
+          setMode(h.mode === "building" ? "building" : "home");
+        })
         .catch(() => { if (active) setHealth(null); });
     };
     poll();
@@ -145,7 +154,7 @@ export default function App() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [credential]);
+  }, [credential, mode]);
 
   const toggleTheme = () => {
     const next = theme === "light" ? "dark" : "light";
@@ -164,6 +173,12 @@ export default function App() {
     setCredential(null);
     setAuthError(null);
   }, []);
+
+  const handleSignedIn = useCallback(() => {
+    setAuthError(null);
+    setActiveCredential(KIOSK_SESSION, handleUnauthorized);
+    setCredential(KIOSK_SESSION);
+  }, [handleUnauthorized]);
 
   const handleConnected = useCallback((token: string) => {
     const next: Credential = { kind: "token", token };
@@ -191,7 +206,13 @@ export default function App() {
   return (
     <div className="gd-app sh-app" data-theme={theme}>
       <img className="gd-background" src={studioPhoto} alt="" aria-hidden="true" fetchPriority="high" />
-      {credential ? (
+      {credential && mode === "building" ? (
+        <AuthProvider credential={credential} onUnauthorized={handleUnauthorized}>
+          <ActionsProvider>
+            <BuildingScreen credential={credential} theme={theme} toggleTheme={toggleTheme} onUnauthorized={handleUnauthorized} />
+          </ActionsProvider>
+        </AuthProvider>
+      ) : credential && mode ? (
         <AuthProvider credential={credential} onUnauthorized={handleUnauthorized}>
           <ActionsProvider>
             <SmartHome
@@ -207,8 +228,11 @@ export default function App() {
         <div className="gd-surround">
           <header className="gd-top sh-top">
             <div className="gd-brand">
-              <span className="gd-logo" aria-hidden="true"><House /></span>
-              <div><strong>Smart Home</strong><small>Raspberry Pi hub</small></div>
+              <span className="gd-logo" aria-hidden="true">{mode === "building" ? <Building2 /> : <House />}</span>
+              <div>
+                <strong>{mode === "building" ? "Building" : "Smart Home"}</strong>
+                <small>{mode === "building" ? "Alarm hub" : "Raspberry Pi hub"}</small>
+              </div>
             </div>
             <div className="sh-chips" role="status" aria-label="Hub status">
               <Status tone={health?.backend_ok ? "teal" : "ink"}>
@@ -227,9 +251,11 @@ export default function App() {
             <main className="gd-stage">
               <div className="gd-stage-scroll">
                 <div className="gd-content">
-                  {signingIn
-                    ? <ViewHead title="Smart Home" description="Signing in on the Pi's screen…" />
-                    : <ConnectView health={health} initialError={authError} onConnected={handleConnected} />}
+                  {signingIn || (credential && !mode)
+                    ? <ViewHead title="Smart Home" description="Signing in…" />
+                    : mode === "building"
+                      ? <PinSignIn initialError={authError} onSignedIn={handleSignedIn} />
+                      : <ConnectView health={health} initialError={authError} onConnected={handleConnected} />}
                 </div>
               </div>
             </main>
@@ -386,7 +412,97 @@ function SmartHome({
       </div>
 
       {alerts && <AlertsDialog events={events} close={() => setAlerts(false)} openLog={() => { setAlerts(false); select("log"); }} />}
+      <BuildingWarning link={state?.building} />
       <AlarmBanner banner={state?.banner ?? null} />
+    </>
+  );
+}
+
+/**
+ * A building's alarm hub on its own computer: one view, every apartment by
+ * floor. It signs in with the building's PIN and keeps no token.
+ */
+function BuildingScreen({ credential, theme, toggleTheme, onUnauthorized }: {
+  credential: Credential;
+  theme: Theme;
+  toggleTheme: () => void;
+  onUnauthorized: (reason: string) => void;
+}) {
+  const { toast } = useActions();
+  const { state, events, connected } = useHub<BuildingState>(credential, (e) => toast(e.msg, true), onUnauthorized);
+  const alarms = state?.apartments.filter((a) => a.fire || a.gas).length ?? 0;
+  return (
+    <div className="gd-surround">
+      <header className="gd-top sh-top">
+        <div className="gd-brand">
+          <span className="gd-logo" aria-hidden="true"><Building2 /></span>
+          <div><strong>{state?.name ?? "Building"}</strong><small>Alarm hub</small></div>
+        </div>
+        <div className="sh-chips" role="status" aria-label="Building status">
+          <Status tone={connected ? "teal" : "ink"}>{connected ? "Live" : "Reconnecting…"}</Status>
+          <Status tone={alarms ? "coral" : "teal"}>{alarms ? `${alarms} in alarm` : "No alarm"}</Status>
+          <Status tone="ink">Encrypted channel only</Status>
+        </div>
+        <div className="gd-top-actions">
+          <Clock />
+          <button type="button" className="gd-icon-button" title={theme === "light" ? "Dark theme" : "Light theme"}
+            aria-label={theme === "light" ? "Switch to the dark theme" : "Switch to the light theme"} onClick={toggleTheme}>
+            {theme === "light" ? <Moon aria-hidden="true" /> : <Sun aria-hidden="true" />}
+          </button>
+        </div>
+      </header>
+      <div className="gd-stage-wrap">
+        <main className="gd-stage">
+          <div className="gd-stage-scroll">
+            <div className="gd-content" data-view="building">
+              {state ? <BuildingView s={state} events={events} /> : (
+                <ViewHead title="Building" description={connected ? "Connecting…" : "The alarm hub is offline — retrying…"} />
+              )}
+            </div>
+          </div>
+        </main>
+      </div>
+      <footer className="gd-footer">
+        <span>Building alarm hub · apartments speak to it over the encrypted channel only</span>
+        <a href="https://unsplash.com/photos/e0oJLc5FYsg" target="_blank" rel="noreferrer">
+          Photo by GoodLifeConstruction<ArrowUpRight aria-hidden="true" />
+        </a>
+      </footer>
+    </div>
+  );
+}
+
+/** The building's screen opens with the building's PIN, typed on this computer. */
+function PinSignIn({ initialError, onSignedIn }: { initialError: string | null; onSignedIn: () => void }) {
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState(initialError);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await signInWithPIN(pin);
+      onSignedIn();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setPin("");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <ViewHead title="Building alarm hub" description="Sign in with the building's PIN. This screen opens on this computer only." />
+      <section className="gd-panel sh-connect-wrap" data-gd-enter>
+        <form className="sh-connect-form" onSubmit={submit} autoComplete="off">
+          <label className="sh-connect-label" htmlFor="sh-bld-pin">PIN</label>
+          <div className="sh-connect-field">
+            <input id="sh-bld-pin" type="password" inputMode="numeric" autoFocus value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} />
+          </div>
+          {error && <p className="sh-connect-error" role="alert">{error}</p>}
+          <button type="submit" className="gd-primary" disabled={busy || pin.length < 4}>Sign in</button>
+        </form>
+      </section>
     </>
   );
 }

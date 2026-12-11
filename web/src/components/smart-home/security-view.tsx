@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Flame, Footprints, KeyRound, LockKeyhole, Wind } from "lucide-react";
+import { Flame, Footprints, KeyRound, LockKeyhole, ThermometerSun, Wind } from "lucide-react";
 
 import { Panel } from "@/components/ui/glassy-dashboard";
 import { api, beat, fmtTime, snapshotURL, type HubState } from "@/lib/hub";
 import { useActions } from "./actions";
+import { BuildingPanel } from "./building-link";
 import { AuthImg, Big, ViewHead } from "./parts";
 
 // Fixed demo tags (enrol them through Users → Add user), plus a random unknown one.
@@ -78,6 +79,8 @@ export function SecurityView({ s }: { s: HubState }) {
           </div>
         </Panel>
 
+        <BuildingPanel link={s.building} />
+
         {s.sim && (
           <Panel title="Simulator" subtitle="Inject physical events" className="sh-span">
             <div className="sh-actions sh-wrap">
@@ -98,6 +101,12 @@ export function SecurityView({ s }: { s: HubState }) {
               </button>
               <button type="button" className="gd-secondary" onClick={() => run(() => api("/api/sim/gas", { on: false }))}>
                 <Wind aria-hidden="true" />Clear gas
+              </button>
+              <button type="button" className="gd-primary sh-danger" onClick={() => run(() => api("/api/sim/heat", { on: true }))}>
+                <ThermometerSun aria-hidden="true" />Fire
+              </button>
+              <button type="button" className="gd-secondary" onClick={() => run(() => api("/api/sim/heat", { on: false }))}>
+                Clear fire
               </button>
             </div>
           </Panel>

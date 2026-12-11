@@ -1,0 +1,54 @@
+# A simulated apartment for the building demo (deploy/sims/README.md): the
+# hub's own program with -sim, so no Arduino and no camera, and its own
+# key, token, PIN and data. It listens on 127.0.0.1 only, and its one
+# connection out is to the building, over the encrypted channel.
+#   systemctl start smarthome-sim@3     the third one, on 127.0.0.1:8103
+[Unit]
+Description=SmartHome simulated apartment %i (building demo)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# A user made up for it at each start: it owns nothing else on the Pi.
+DynamicUser=yes
+# Port, token and PIN: 0600 root, written by deploy/sims/install.sh.
+EnvironmentFile=/etc/smarthome/sim-%i.env
+StateDirectory=smarthome-sim-%i
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/smarthome-sim-%i
+ExecStart=/opt/smarthome/bin/smarthome -sim -camera=false -person-model= -data /var/lib/smarthome-sim-%i
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+# Five of them use less than one real hub; none can starve the Pi.
+MemoryMax=96M
+CPUQuota=25%
+TasksMax=64
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

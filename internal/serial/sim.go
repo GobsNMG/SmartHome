@@ -28,6 +28,7 @@ type SimArduino struct {
 	rfid     string // sticky, like latestRfid in the sketch
 	pirUntil time.Time
 	gasLeak  bool
+	heat     bool // a fire next to the temperature sensor (/api/sim/heat)
 	gas      float64
 	gasLow   int
 	gasEvent time.Time
@@ -103,6 +104,9 @@ func (s *SimArduino) frame(up time.Duration) []byte {
 		s.gasEvent, s.trigger = now, TriggerGasEmergency
 	}
 	tc := math.Round((22.5+0.6*math.Sin(up.Seconds()/90))*10) / 10
+	if s.heat {
+		tc = 47
+	}
 	hm := math.Round((46+2*math.Sin(up.Seconds()/140))*10) / 10
 	s.seq++
 	t := Telemetry{
@@ -208,6 +212,10 @@ func (s *SimArduino) Inject(kind, arg string) error {
 		}
 	case "gas":
 		s.gasLeak = arg == "on"
+	case "heat":
+		// A fire next to the sensor: the hub's own rule (3 readings at or
+		// above the alarm temperature) raises the fire alarm.
+		s.heat = arg == "on"
 	case "motion":
 		s.pirUntil = time.Now().Add(3 * time.Second)
 	default:
