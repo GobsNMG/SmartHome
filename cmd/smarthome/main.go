@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"smarthome/internal/alarmled"
 	"smarthome/internal/api"
 	"smarthome/internal/camera"
 	"smarthome/internal/config"
@@ -189,6 +190,20 @@ func main() {
 	go link.Run(ctx)
 	go power.Run(ctx)
 	go srv.RunBuildingLink(ctx)
+	if cfg.AlarmLED != 0 {
+		pin, err := alarmled.OpenPin(cfg.AlarmLED)
+		if err != nil {
+			log.Printf("alarm lamp off: %v", err)
+		} else {
+			log.Printf("alarm lamp on GPIO%d", cfg.AlarmLED)
+			lampOff := make(chan struct{})
+			go func() {
+				defer close(lampOff)
+				alarmled.Run(ctx, pin.Set, srv.Emergency)
+			}()
+			defer func() { <-lampOff; _ = pin.Close() }()
+		}
+	}
 	go func() {
 		tick := time.NewTicker(200 * time.Millisecond)
 		push := time.NewTicker(160 * time.Millisecond)

@@ -355,6 +355,16 @@ func (s *Server) onBuildingWarning(gen int, w buildingWarning) {
 	s.pushState()
 }
 
+// Emergency says whether something is wrong right now, for the alarm lamp:
+// gas, fire or an intruder here, or the building's warning (or its test).
+func (s *Server) Emergency() bool {
+	if sec := s.home.State().Security; sec.GasEmergency || sec.HeatAlarm || sec.Intruder != nil {
+		return true
+	}
+	b := s.link.view()
+	return b != nil && (len(b.Alarms) > 0 || b.Test)
+}
+
 // normalizeBuildingURL reads the building's address as typed on the screen:
 // host or host:port, http:// optional, port 8091 by default.
 func normalizeBuildingURL(raw string) (string, error) {

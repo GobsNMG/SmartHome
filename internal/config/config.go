@@ -85,6 +85,10 @@ type Config struct {
 	// (internal/weather). It sends the city's coordinates, nothing else.
 	Weather bool
 
+	// AlarmLED is the GPIO of the Pi that blinks a lamp during an emergency
+	// (internal/alarmled); 0 = none.
+	AlarmLED int
+
 	// KioskBootstrap is the file that holds the one-time secret the Pi's own
 	// screen signs in with ("" = it signs in with the API token, like any
 	// browser). KioskGroup may read that file: the screen's desktop user.
@@ -227,6 +231,13 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		}
 		cfg.Weather = on
 	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_ALARM_LED_GPIO")); v != "" {
+		gpio, err := strconv.Atoi(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("SMARTHOME_ALARM_LED_GPIO must be a GPIO number, got %q", v)
+		}
+		cfg.AlarmLED = gpio
+	}
 
 	fs := flag.NewFlagSet("smarthome", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -254,6 +265,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.IntVar(&cfg.MaxMJPEG, "max-mjpeg", cfg.MaxMJPEG, "maximum simultaneous MJPEG camera streams")
 	fs.BoolVar(&cfg.EnergyPrices, "energy-prices", cfg.EnergyPrices, "download the hourly electricity prices (off = simulated prices)")
 	fs.BoolVar(&cfg.Weather, "weather", cfg.Weather, "download the weather forecast (off = none in the top bar)")
+	fs.IntVar(&cfg.AlarmLED, "alarm-led", cfg.AlarmLED, "GPIO of the Pi that blinks a lamp during an emergency (0 = none)")
 	fs.StringVar(&cfg.KioskBootstrap, "kiosk-bootstrap", cfg.KioskBootstrap, `file for the one-time secret the Pi's screen signs in with ("" = off)`)
 	fs.StringVar(&cfg.KioskGroup, "kiosk-group", cfg.KioskGroup, "group that may read the kiosk secret (the screen's desktop user)")
 	fs.StringVar(&cfg.HomeName, "home-name", cfg.HomeName, "name of this home, shown on the phones paired with it")
@@ -321,6 +333,10 @@ func (c Config) Validate() error {
 	}
 	if c.KioskBootstrap != "" && !filepath.IsAbs(c.KioskBootstrap) {
 		return fmt.Errorf("kiosk-bootstrap must be an absolute path, got %q", c.KioskBootstrap)
+	}
+	// GPIO0 and 1 are the header's ID pins, GPIO28 and up are not on it.
+	if c.AlarmLED != 0 && (c.AlarmLED < 2 || c.AlarmLED > 27) {
+		return fmt.Errorf("alarm-led must be a GPIO from 2 to 27, or 0 for none, got %d", c.AlarmLED)
 	}
 	if c.KioskGroup != "" && c.KioskBootstrap == "" {
 		return errors.New("kiosk-group needs kiosk-bootstrap")
@@ -399,10 +415,10 @@ func (c Config) Validate() error {
 // RedactedSummary returns a log-safe summary containing zero secret values.
 func (c Config) RedactedSummary() string {
 	return fmt.Sprintf(
-		"mode=%s env=%s addr=%s screen_addr=%q building_url=%q sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q home=%q encrypted_only=%t energy_prices=%t weather=%t",
+		"mode=%s env=%s addr=%s screen_addr=%q building_url=%q sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q home=%q encrypted_only=%t energy_prices=%t weather=%t alarm_led=%d",
 		c.Mode, c.Env, c.Addr, c.ScreenAddr, c.BuildingURL, c.Sim, c.SerialPort, c.Baud, c.SigMode,
 		secretState(c.SigKey), secretState(c.PIN), secretState(c.APIToken),
-		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG, c.KioskBootstrap, c.HomeName, c.EncryptedOnly, c.EnergyPrices, c.Weather,
+		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG, c.KioskBootstrap, c.HomeName, c.EncryptedOnly, c.EnergyPrices, c.Weather, c.AlarmLED,
 	)
 }
 

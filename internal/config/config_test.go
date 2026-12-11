@@ -164,6 +164,22 @@ func TestDownloadsCanBeTurnedOff(t *testing.T) {
 	}
 }
 
+func TestAlarmLED(t *testing.T) {
+	env := func(gpio string) func(string) string {
+		return envMap(map[string]string{"SMARTHOME_API_TOKEN": testAPIToken, "SMARTHOME_ALARM_LED_GPIO": gpio})
+	}
+	for gpio, want := range map[string]int{"": 0, "0": 0, "17": 17} {
+		if cfg, err := Load([]string{"-sim"}, env(gpio)); err != nil || cfg.AlarmLED != want {
+			t.Fatalf("%q: %d %v", gpio, cfg.AlarmLED, err)
+		}
+	}
+	for _, gpio := range []string{"1", "28", "-1", "GPIO17"} {
+		if _, err := Load([]string{"-sim"}, env(gpio)); err == nil {
+			t.Fatalf("%q was accepted", gpio)
+		}
+	}
+}
+
 func TestKioskBootstrapSettings(t *testing.T) {
 	env := envMap(map[string]string{"SMARTHOME_API_TOKEN": testAPIToken})
 	cfg, err := Load([]string{"-sim", "-kiosk-bootstrap", "/run/smarthome/kiosk.bootstrap", "-kiosk-group", "smarthome-kiosk"}, env)
