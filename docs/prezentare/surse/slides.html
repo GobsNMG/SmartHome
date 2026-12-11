@@ -1,0 +1,340 @@
+<title>Smart Home Hub</title>
+<meta name="claude:search" content="Prezentarea proiectului Smart Home Hub: un Raspberry Pi care păzește casa fără cloud și un bloc ale cărui apartamente se avertizează între ele. Slide-uri care se dau cu săgețile, cu blocul desenat în secțiune și capturi din aplicație.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* VOICE work, shown on a projector to judges
+   IDEA a section through the block: the same building returns, calm, in alarm, multiplied
+   PICTURE the block with its six apartments, the stair shaft and the laptop in the basement
+   COLOUR the dashboard's own: stone #f6ece2, ink #261e1b, lamp #f1be58, coral #a43c27, teal #0b4f40
+   TYPE Manrope, the dashboard's face
+   LAYOUT picture beside a short text; alarm and block slides are full colour fields; on a phone it reads down */
+@font-face{font-family:Manrope;src:url({{font:latin}}) format("woff2");font-weight:200 800;unicode-range:U+0000-00FF,U+2013-2026,U+20AC}
+@font-face{font-family:Manrope;src:url({{font:latin-ext}}) format("woff2");font-weight:200 800;unicode-range:U+0100-02BA}
+:root{color-scheme:light;--stone:#f6ece2;--stone2:#eadbcb;--ink:#261e1b;--soft:#5a4a41;--lamp:#f1be58;--coral:#a43c27;--teal:#0b4f40;--night:#2b211d;--bg:var(--stone);--fg:var(--ink);--mute:var(--soft)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--night);color:var(--ink);font:500 16px/1.5 Manrope,system-ui,sans-serif;overflow:hidden}
+h1,h2,h3,p,ul,ol,figure,dl,dd{margin:0;padding:0}
+ul,ol{list-style:none}
+h1,h2{font-size:1em}
+#deck{display:flex;height:100svh;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;font-size:min(1vw,1.7778svh)}
+section{flex:0 0 100%;height:100svh;scroll-snap-align:start;scroll-snap-stop:always;background:var(--bg);color:var(--fg);display:grid;place-items:center;overflow:hidden}
+.in{width:100em;height:56.25em;padding:4.5em 6em 5.5em;display:grid;gap:3em;align-content:stretch}
+.night{--bg:var(--night);--fg:#fff3e4;--mute:#dcc8b6}
+.coral{--bg:#8f3220;--fg:#fff4ec;--mute:#ffd9cb}
+.teal{--bg:var(--teal);--fg:#f1fbf6;--mute:#bfe0d4}
+.split{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center}
+.wide{grid-template-columns:minmax(0,38fr) minmax(0,62fr);align-items:center}
+.rows{grid-template-rows:auto minmax(0,1fr)}
+h1>span{font-size:6.2em;font-weight:700;line-height:1.04;letter-spacing:-.025em;display:block;text-wrap:balance}
+h2>span{font-size:4.1em;font-weight:700;line-height:1.08;letter-spacing:-.02em;display:block;text-wrap:balance}
+h3{font-size:1.8em;font-weight:700;line-height:1.25}
+p,li,dd,td,th{font-size:1.65em;line-height:1.42}
+.lead{font-size:2.1em;line-height:1.4;color:var(--mute);margin-top:1em}
+.mute{color:var(--mute)}
+.stack{display:grid;gap:2.2em}
+.points{display:grid;gap:2em;margin-top:3em}
+.points p{color:var(--mute);margin-top:.25em}
+svg{display:block;width:100%;height:100%}
+svg text{font-family:inherit;font-weight:600}
+.pic{height:44em}
+.shot{display:block;width:100%;height:auto;border-radius:.6em}
+.tablet{background:#191412;border-radius:2em;padding:1.5em;box-shadow:0 1.2em 2.6em rgb(38 24 16/28%)}
+.lap{background:#191412;border-radius:1em 1em .2em .2em;padding:.9em .9em 1.1em;position:relative}
+.lap::after{content:"";position:absolute;left:-3%;right:-3%;top:100%;height:1.2em;background:#c9bfb6;border-radius:0 0 1.2em 1.2em}
+.notes{display:grid;gap:2.2em}
+.notes p{color:var(--mute);margin-top:.2em}
+table{border-collapse:collapse;width:100%}
+td{padding:.72em .4em;border-top:.06em solid color-mix(in srgb,var(--fg) 22%,transparent);vertical-align:top}
+td:last-child{font-weight:700;color:var(--teal);width:45%}
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2em;align-items:stretch}
+.steps li{font-size:1em;display:grid;grid-template-rows:24em auto 1fr;gap:1.2em}
+.steps p{color:var(--mute)}
+.steps .ic{background:color-mix(in srgb,var(--fg) 9%,transparent);border-radius:1.6em;padding:1.6em}
+.cols{display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:4em;align-content:start}
+.cols ul{display:grid;gap:1.5em;margin-top:2em}
+.cols h3{font-size:2.2em}
+.cols li{font-size:1.85em;border-top:.06em solid color-mix(in srgb,var(--fg) 20%,transparent);padding-top:.65em}
+.facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.8em 2.6em;margin-top:2.6em}
+.facts b{display:block;font-size:2.7em;line-height:1.1;letter-spacing:-.02em}
+.facts span{display:block;font-size:1.5em;line-height:1.35;color:var(--mute);margin-top:.2em}
+.scroll{overflow-x:auto;height:100%}
+/* the way through the deck: one window per slide, lit once visited */
+nav{position:fixed;right:max(2vw,16px,env(safe-area-inset-right,0px));bottom:max(1.4vh,10px,env(safe-area-inset-bottom,0px));display:flex;align-items:center;gap:10px;z-index:3;color:var(--navc,#fff3e4)}
+nav button{width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:inherit;cursor:pointer;display:grid;place-items:center}
+nav button:hover{background:color-mix(in srgb,currentColor 14%,transparent)}
+nav button:focus-visible{outline:2px solid currentColor}
+nav button:disabled{opacity:.3;cursor:default}
+nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#win{display:flex;gap:4px}
+#win i{width:10px;height:14px;border-radius:2px;border:1.5px solid currentColor;opacity:.55}
+#win i.on{background:#e0a032;border-color:#e0a032;opacity:1}
+/* the alarm travels once, when its slide opens */
+.sig{stroke-dasharray:1;stroke-dashoffset:0}
+.play .sig.a{animation:go .5s .3s ease-in both}
+.play .sig.b{animation:go .6s .8s ease-out both}
+.play .hit{animation:hit .25s 1.35s both}
+@keyframes go{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes hit{from{opacity:0}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.play .sig,.play .hit{animation:none!important}}
+/* a phone or a narrow pane: the same slides, read downwards */
+@media(max-width:899px){
+ html,body{height:auto}
+ body{overflow:auto;overflow-x:clip}
+ #deck{display:block;height:auto;overflow:visible;font-size:9.6px}
+ section{height:auto;display:block}
+ .in{width:auto;height:auto;display:grid;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:none;gap:3em;padding:5.5em max(5vw,16px,env(safe-area-inset-right,0px)) 6em max(5vw,16px,env(safe-area-inset-left,0px))}
+ h1>span{font-size:4.2em}h2>span{font-size:3.2em}
+ .pic{height:auto;aspect-ratio:7/6}
+ .steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .cols{grid-template-columns:minmax(0,1fr);gap:3em}
+ .scroll svg{width:980px;height:auto}
+ nav{display:none}
+}
+@media(max-width:520px){.steps{grid-template-columns:minmax(0,1fr)}.steps li{grid-template-rows:13em auto auto}}
+</style>
+
+<main id="deck" tabindex="-1">
+
+<section class="night"><div class="in split">
+ <div><h1><span>Casa care te apără și îți anunță vecinii</span></h1>
+  <p class="lead">Smart Home Hub: un Raspberry Pi care veghează la gaz, foc și intruși. Hotărăște singur, în casă, fără cloud.</p></div>
+ <figure class="pic" data-b="evening"></figure>
+</div></section>
+
+<section><div class="in split">
+ <div><h2><span>Azi, alarma ta sună doar la tine</span></h2>
+  <div class="points">
+   <div><h3>Vecinii află prea târziu</h3><p>Detectorul de gaz sau de fum sună în apartamentul lui. Dacă nu e nimeni acasă, nu îl aude nimeni.</p></div>
+   <div><h3>Casa inteligentă depinde de internet</h3><p>Multe sisteme trec prin serverul producătorului. Când serverul sau conexiunea cade, cad și ele.</p></div>
+   <div><h3>Imaginile din casă pleacă din casă</h3><p>O cameră conectată la cloud își trimite filmările pe calculatorul altcuiva.</p></div>
+  </div></div>
+ <figure class="pic" data-b="alone"></figure>
+</div></section>
+
+<section><div class="in rows">
+ <h2><span>Totul se hotărăște pe Raspberry Pi</span></h2>
+ <div class="scroll"><svg id="map" viewBox="0 0 1400 620" role="img" aria-label="Senzorii ajung la Arduino, Arduino la Raspberry Pi prin USB, iar Pi-ul la tabletă, telefon și bloc"></svg></div>
+</div></section>
+
+<section><div class="in" style="grid-template-columns:minmax(0,66fr) minmax(0,34fr);align-items:center">
+ <div class="tablet"><img class="shot" src="{{img:home}}" alt="Ecranul principal al tabletei: ușa încuiată, modul de securitate, temperatura, umiditatea, gazul și mișcarea"></div>
+ <div><h2><span>O privire, toată casa</span></h2>
+  <div class="notes" style="margin-top:2.6em">
+   <div><h3>Fără scroll</h3><p>Fiecare ecran încape întreg pe tableta de 7 inch.</p></div>
+   <div><h3>Ecranul se blochează singur</h3><p>Datele rămân vizibile, dar butoanele cer PIN. La atingere, lacătul sclipește.</p></div>
+   <div><h3>Și pe telefon</h3><p>Aplicația se leagă cu un cod QR afișat pe tabletă.</p></div>
+  </div></div>
+</div></section>
+
+<section class="coral" id="alarm"><div class="in split">
+ <div><h2><span>Foc la etajul 2. Într-o secundă, știe tot blocul</span></h2>
+  <div class="points">
+   <div><h3>În apartament</h3><p>Pi-ul pornește alarma pe tabletă, aprinde ledurile și oprește încălzirea. Ușa nu se deschide singură.</p></div>
+   <div><h3>La vecini</h3><p>Primesc avertizarea pe tot ecranul, cu sirenă. Văd etajul, niciodată apartamentul.</p></div>
+   <div><h3>Sub o secundă</h3><p>De la alarmă până la vecin, în 8 încercări din 8, pe apartamentele de test.</p></div>
+  </div></div>
+ <figure class="pic" data-b="alarm"></figure>
+</div></section>
+
+<section class="night"><div class="in rows">
+ <h2><span>Demonstrație: o brichetă și un bloc întreg</span></h2>
+ <ol class="steps" id="steps">
+  <li><div class="ic" data-i="lighter"></div><h3>Încălzim senzorul</h3><p>De la 40 °C, tableta devine roșie și ledurile clipesc.</p></li>
+    <li><div class="ic" data-i="laptop"></div><h3>Ecranul blocului</h3><p>Administratorul vede apartamentul și etajul.</p></li>
+  <li><div class="ic" data-i="tablet"></div><h3>Foc la un vecin</h3><p>Tableta noastră primește avertizarea, doar cu etajul.</p></li>
+  <li><div class="ic" data-i="replay"></div><h3>Un atac, live</h3><p>Retrimitem un mesaj copiat. Pi-ul îl respinge.</p></li>
+ </ol>
+</div></section>
+
+<section><div class="in" style="grid-template-columns:minmax(0,37fr) minmax(0,63fr);align-items:center">
+ <div><h2><span>Ne-am atacat singuri casa. Nu am intrat</span></h2>
+  <div class="notes" style="margin-top:2.6em">
+   <p>Fiecare telefon are cheia lui, care nu pleacă din telefon.</p>
+   <p>Tot ce trece prin Wi-Fi e criptat, inclusiv camera.</p>
+   <p>Un telefon pierdut se scoate de pe tabletă, cu PIN.</p>
+  </div></div>
+ <div><table>
+  <tr><td>Am cerut 46 de rute din rețea, fără cheie</td><td>Refuzate toate 46</td></tr>
+  <tr><td>Am încercat din nou, cu un token furat</td><td>Refuzate, trece doar canalul criptat</td></tr>
+  <tr><td>Am ghicit PIN-ul</td><td>Blocat un minut după 5 greșeli</td></tr>
+  <tr><td>Am retrimis un mesaj copiat de la Arduino</td><td>Respins și scris în jurnal</td></tr>
+  <tr><td>Am cerut deschiderea ușii în lockdown</td><td>Refuzată</td></tr>
+  <tr><td>Am trimis 358.000 de mesaje aleatoare</td><td>Nicio cădere</td></tr>
+ </table><p class="mute" style="font-size:1.35em;margin-top:1.2em">Teste făcute pe 11 decembrie 2026, pe un hub de test izolat, cu același cod ca pe Pi.</p></div>
+</div></section>
+
+<section class="teal"><div class="in" style="grid-template-columns:minmax(0,45fr) minmax(0,55fr);align-items:center">
+ <div><h2><span>Un bloc, un container. Un cartier, mai multe</span></h2>
+  <p class="lead">Blocul rulează același program ca apartamentele, închis într-un container Docker.</p>
+  <div class="facts">
+   <div><b>0</b><span>privilegii Linux, fără shell, fără root</span></div>
+   <div><b>128 MB</b><span>memorie, atât are voie un bloc</span></div>
+   <div><b>200</b><span>de apartamente, limita unui bloc</span></div>
+   <div><b>2 date</b><span>pleacă din casă: alarma și etajul</span></div>
+  </div></div>
+ <div class="stack"><div class="lap"><img class="shot" src="{{img:building}}" alt="Ecranul blocului: foc la Ap. 4, etajul 2, și toate cele șase apartamente pe etaje"></div>
+  <svg id="town" viewBox="0 0 760 170" style="height:15em;margin-top:1em" role="img" aria-label="Mai multe blocuri, fiecare cu containerul lui"></svg></div>
+</div></section>
+
+<section><div class="in" style="grid-template-columns:minmax(0,34fr) minmax(0,66fr);align-items:center">
+ <div><h2><span>Când merită să pornești mașina de spălat</span></h2>
+  <div class="notes" style="margin-top:2.6em">
+   <div><h3>Prețul e real</h3><p>Prețul pieței de energie din România, pe ore, trecut în lei la cursul BNR.</p></div>
+   <div><h3>Panourile sunt simulate</h3><p>5 kW pe acoperiș, calculați după soarele din Galați.</p></div>
+  </div></div>
+ <div class="tablet"><img class="shot" src="{{img:energy}}" alt="Graficul energiei pe 7 zile: producția solară și consumul casei"></div>
+</div></section>
+
+<section><div class="in rows">
+ <h2><span>Ce e real, ce e simulat, ce urmează</span></h2>
+ <div class="cols">
+  <div><h3>Real</h3><ul>
+   <li>Arduino MEGA cu senzori de gaz, temperatură și mișcare</li>
+   <li>Cititorul RFID, releul ușii și ledurile</li>
+   <li>Camera, tableta și aplicația de pe telefon</li>
+   <li>Containerul blocului și canalul criptat</li></ul></div>
+  <div><h3>Simulat</h3><ul>
+   <li>Cele 5 apartamente vecine: același program, fără Arduino</li>
+   <li>Luminile, aerul condiționat și încălzirea</li>
+   <li>Panourile solare și consumul casei</li></ul></div>
+  <div><h3>Urmează</h3><ul>
+   <li>Alerte pe telefon și cu aplicația închisă</li>
+   <li>Semnătură mai puternică între Arduino și Pi</li>
+   <li>Recunoașterea persoanelor cu AI, pornită pe tabletă</li></ul></div>
+ </div>
+</div></section>
+
+<section class="night"><div class="in split">
+ <div><h2><span style="font-size:6em">Întrebări?</span></h2>
+  <p class="lead">O casă care hotărăște singură. Un bloc care se avertizează singur. Niciun server străin.</p>
+  <p class="mute" style="margin-top:2.4em">Codul: github.com/sk1fallRed25/SmartHome<br>Aplicația: github.com/sk1fallRed25/SmarHomeApp</p></div>
+ <figure class="pic" data-b="home"></figure>
+</div></section>
+</main>
+
+<nav aria-label="Slide-uri">
+ <button id="prev" aria-label="Înapoi"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+ <span id="win" role="img"></span>
+ <button id="next" aria-label="Înainte"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+ <button id="full" aria-label="Ecran complet"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+</nav>
+
+<script>{
+// ---- the block, in section: one drawing, five moods
+const APTS=[ // name, x, floor top, width
+ ["Ap. 4",90,80,150],["Ap. 5",240,80,150],["Ap. 6",390,80,150],
+ ["Ap. 2",90,220,225],["Ap. 3",315,220,225],["Ap. 1",90,360,270]];
+const r=(x,y,w,h,f,o="")=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${f}" ${o}/>`;
+const flame=(x,y,s)=>`<g transform="translate(${x} ${y}) scale(${s})"><path d="M0 0C-26 0-34-20-24-40-18-30-12-30-12-30-18-54 0-66 4-84 10-62 34-50 30-22 28-6 14 0 0 0Z" fill="#ffd27a"/><path d="M2 0C-12 0-16-12-10-24-4-18-2-20 2-40 8-28 20-22 16-10 14-2 8 0 2 0Z" fill="#fff6dc"/></g>`;
+function furniture(i,x,y,w,c){ // quiet shapes on the floor line y
+ const s=[];
+ if(i===0||i===4)s.push(`<path d="M${x+18} ${y}v-30q0-8 8-8h52q8 0 8 8v30z" fill="${c}"/>`,r(x+12,y-22,12,22,c,'rx="4"'),r(x+80,y-22,12,22,c,'rx="4"'));
+ if(i===1)s.push(r(x+22,y-40,64,6,c),r(x+28,y-34,5,34,c),r(x+75,y-34,5,34,c),r(x+46,y-58,16,18,c,'rx="3"'));
+ if(i===2)s.push(r(x+16,y-24,84,16,c,'rx="5"'),r(x+16,y-40,8,40,c),r(x+92,y-30,8,30,c),r(x+26,y-32,24,9,c,'rx="4"'));
+ if(i===3)s.push(r(x+24,y-62,44,62,c,'rx="3"'),r(x+82,y-34,78,6,c),r(x+90,y-28,5,28,c),r(x+147,y-28,5,28,c));
+ if(i===4)s.push(`<path d="M${x+140} ${y}v-40" stroke="${c}" stroke-width="5"/><path d="M${x+140} ${y-32}q-26-8-22-34 20 4 22 34q0-30 24-36 2 28-24 36z" fill="${c}"/>`);
+ if(i===5)s.push(`<path d="M${x+22} ${y}v-32q0-8 8-8h74q8 0 8 8v32z" fill="${c}"/>`,r(x+14,y-24,14,24,c,'rx="5"'),r(x+106,y-24,14,24,c,'rx="5"'),`<path d="M${x+142} ${y}v-66" stroke="${c}" stroke-width="5"/><path d="M${x+126} ${y-62}h32l-8-22h-16z" fill="${c}"/>`);
+ return s.join("");}
+function block(mood){
+ const night=mood==="evening"||mood==="home",alarm=mood==="alarm",alone=mood==="alone";
+ const wall=alarm?"#5e1f13":night?"#171110":"#4a3b33",text=alarm||night?"#fff3e4":"#261e1b";
+ const lit={evening:[1,1,0,0,1,1],home:[1,1,1,1,1,1],alone:[2,0,0,0,0,0],alarm:[2,3,3,3,3,3]}[mood];
+ const fill=["#4d3f38","#f3d08a","#d9573a","#f7e3d3"],furn=["#3b302b","#c99a4e","#b23f26","#d9b7a1"];
+ const dim=alone?"#d8c7b6":fill[0],dimF=alone?"#c2ae9c":furn[0];
+ let s=`<svg viewBox="0 0 700 640" role="img" aria-label="Blocul A în secțiune, cu șase apartamente și laptopul din subsol">`;
+ s+=r(0,500,700,140,alarm?"#6f2415":night?"#3a2d27":"#dccab8"); // earth
+ if(night)for(let k=0,n=7;k<26;k++){n=n*16807%2147483647;s+=`<circle cx="${n%700}" cy="${(n>>8)%70}" r="${1+n%2}" fill="#fff3e4" opacity=".5"/>`;}
+ for(const x of [130,230,330])s+=`<path d="M${x} 70l18-30h62l-18 30z" fill="#2f6db3"/><path d="M${x+29} 70l18-30M${x+9} 55h62" stroke="#a9c8ec" stroke-width="2"/>`;
+ s+=r(82,72,536,436,wall,'rx="6"')+r(82,500,536,108,wall,'rx="4"');
+ s+=r(548,80,62,520,alarm?"#7b2a1a":night?"#2c221d":"#cdb9a6"); // stairs
+ for(let y=600;y>80;y-=35)s+=`<path d="M${(y/35&1)?553:605} ${y}L${(y/35&1)?605:553} ${y-35}" stroke="${alarm?"#a9492f":night?"#4a3b33":"#a8927e"}" stroke-width="4"/>`;
+ s+=r(368,360,172,132,alone?"#e3d3c3":alarm?"#7b2a1a":"#3a2e28")+r(432,406,46,86,alarm?"#a9492f":night?"#5a483e":"#a8927e",'rx="2"')+`<circle cx="470" cy="450" r="3" fill="${text}"/>`;
+ s+=r(90,508,450,92,alarm?"#7b2a1a":night?"#2c221d":"#e3d3c3");
+ APTS.forEach(([name,x,y,w],i)=>{const st=lit[i],f=st?fill[st]:dim,g=st?furn[st]:dimF,h=132;
+  s+=r(x,y,w-8,h,f)+`<g ${st===3?'class="hit"':""}>`+(st===3?r(x+3,y+3,w-14,h-6,"none",'stroke="#ffb59e" stroke-width="5"'):"")+`</g>`;
+  s+=furniture(i,x,y+h,w,g);
+  const tx=x+w-48,ty=y+40;s+=r(tx-2,ty-2,32,23,"#191412",'rx="3"')+r(tx+1,ty+1,26,17,st===2||st===3?"#ff7a5c":st?"#fff8ee":"#8d7a6d",'rx="1.5"');
+  s+=`<text x="${x+12}" y="${y+26}" font-size="18" fill="${st===1||st===3?"#261e1b":st===2?"#fff":alone?"#4a3b33":"#e7d6c6"}">${name}</text>`;
+  if(st===2)s+=flame(x+86,y+h,.9);});
+ // the building's computer in the basement
+ s+=r(150,574,150,6,alarm?"#c96f55":night?"#6b574b":"#8d7766")+r(160,580,6,20,alarm?"#c96f55":night?"#6b574b":"#8d7766")+r(284,580,6,20,alarm?"#c96f55":night?"#6b574b":"#8d7766");
+ const on=mood!=="alone";s+=r(192,530,66,42,"#191412",'rx="4"')+r(196,534,58,34,alarm?"#ff7a5c":on?"#cfeee2":"#6d5c51",'rx="2"')+r(184,571,82,5,"#cfc4ba",'rx="2"');
+ s+=`<text x="316" y="562" font-size="18" fill="${text}">${on?"Laptopul blocului":"Subsol"}</text>`;
+ if(!alone){const c=alarm?"#ffe0a3":"#75dac0",p=(d,k)=>`<path d="${d}" class="sig ${k}" pathLength="1" fill="none" stroke="${c}" stroke-width="5" stroke-linejoin="round"/>`;
+  s+=p("M206 143V204H579V586H258V572",alarm?"a":"b");
+  for(const [x,y] of [[356,143],[506,143],[281,283],[506,283],[326,423]])s+=p(`M579 ${y<200?204:y<340?344:484}H${x}V${y}`,"b");}
+ return s+"</svg>";}
+for(const f of document.querySelectorAll("[data-b]"))f.innerHTML=block(f.dataset.b);
+
+// ---- how the parts talk
+{const ink="#261e1b",t=(x,y,s,txt,o="")=>`<text x="${x}" y="${y}" font-size="${s}" fill="${ink}" ${o}>${txt}</text>`;
+ const arrow=(x1,x2,y,a,b,both)=>`<path d="M${x1} ${y}H${x2}" stroke="${ink}" stroke-width="4" marker-end="url(#ah)" ${both?'marker-start="url(#ah)"':""}/>`+t((x1+x2)/2,y-18,22,a,'text-anchor="middle"')+(b?t((x1+x2)/2,y+36,20,b,'text-anchor="middle" style="font-weight:500" opacity=".78"'):"");
+ const sens=[["Gaz","MQ"],["Temperatură","DHT11"],["Mișcare","PIR"],["Cartelă","RFID"],["Ușa","releu"]];
+ let s=`<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="${ink}"/></marker></defs>`;
+ sens.forEach(([a,b],i)=>{const y=30+i*112;s+=r(0,y,178,84,i===4?"#e9c98c":"#e3d3c3",'rx="14"')+t(18,y+37,23,a)+t(18,y+65,19,b,'style="font-weight:500" opacity=".75"')+`<path d="M178 ${y+42}H236" stroke="${ink}" stroke-width="3"/>`;});
+ s+=`<path d="M236 72V520" stroke="${ink}" stroke-width="3"/><path d="M236 296H262" stroke="${ink}" stroke-width="3"/>`;
+ s+=r(264,186,176,220,"#0b6a70",'rx="12"')+r(292,170,56,36,"#c9c2bb",'rx="4"')+r(318,262,66,66,"#1d1714",'rx="4"');
+ for(let k=0;k<9;k++)s+=r(284+k*16,384,10,10,"#1d1714")+r(284+k*16,216,10,10,"#1d1714");
+ s+=t(352,440,24,"Arduino MEGA",'text-anchor="middle"')+t(352,468,20,"citește și execută",'text-anchor="middle" style="font-weight:500" opacity=".78"');
+ s+=arrow(452,668,296,"USB","mesaje semnate, de 4 ori pe secundă".split(",")[0],true)+t(560,358,20,"de 4 ori pe secundă",'text-anchor="middle" style="font-weight:500" opacity=".78"');
+ s+=r(682,92,262,408,"#1f7a4d",'rx="16"')+r(752,240,92,92,"#cfd4d2",'rx="6"')+r(772,260,52,52,"#8f9794",'rx="3"');
+ for(let k=0;k<14;k++)s+=r(706+k*16,110,9,9,"#f1be58")+r(706+k*16,124,9,9,"#f1be58");
+ s+=r(890,196,58,50,"#c9c2bb",'rx="3"')+r(890,330,58,50,"#c9c2bb",'rx="3"')+r(890,392,58,58,"#b9b1a9",'rx="3"');
+ s+=t(813,540,28,"Raspberry Pi 4",'text-anchor="middle" style="font-weight:700"')+t(813,572,20,"hotărăște și alarmează",'text-anchor="middle" style="font-weight:500" opacity=".78"')+t(813,600,20,"cu camera și ledurile",'text-anchor="middle" style="font-weight:500" opacity=".78"');
+ s+=arrow(956,1168,112,"Ecran tactil","butoane cu PIN")+arrow(956,1168,296,"Wi-Fi criptat","legat prin cod QR",true)+arrow(956,1168,480,"Canal criptat","doar alarma și etajul",true);
+ s+=r(1182,56,168,108,"#1d1714",'rx="12"')+r(1192,66,148,88,"#f3d9a6",'rx="5"')+r(1204,78,58,30,"#fffaf2",'rx="5"')+r(1270,78,58,30,"#fffaf2",'rx="5"')+r(1204,116,124,26,"#fffaf2",'rx="5"')+t(1266,194,23,"Tableta",'text-anchor="middle"');
+ s+=r(1236,228,62,116,"#1d1714",'rx="11"')+r(1242,238,50,96,"#cfeee2",'rx="5"')+r(1249,248,36,20,"#fffaf2",'rx="4"')+r(1249,274,36,20,"#fffaf2",'rx="4"')+t(1266,376,23,"Telefonul",'text-anchor="middle"');
+ s+=r(1196,424,140,88,"#1d1714",'rx="8"')+r(1204,432,124,72,"#f7e3d3",'rx="3"')+r(1214,444,30,18,"#a43c27",'rx="3"')+r(1250,444,30,18,"#d9bfa8",'rx="3"')+r(1286,444,30,18,"#d9bfa8",'rx="3"')+r(1214,470,30,18,"#d9bfa8",'rx="3"')+r(1250,470,30,18,"#d9bfa8",'rx="3"')+r(1182,512,168,9,"#b9b1a9",'rx="4"')+t(1266,552,23,"Blocul, în Docker",'text-anchor="middle"');
+ document.getElementById("map").innerHTML=s;}
+
+// ---- several blocks, a container each
+{let s="";const W=[[14,4,1],[204,5,0],[394,3,0],[584,6,0]];
+ W.forEach(([x,n],i)=>{const top=112-n*17;s+=r(x,top,156,112-top,"#083a2f",'rx="4"');
+  for(let f=0;f<n;f++)for(let c=0;c<6;c++)s+=r(x+12+c*23,top+8+f*17,15,9,(f*7+c*5+i*3)%4?"#f1be58":"#14584a",'rx="1"');
+  s+=r(x+20,122,116,40,"#75dac0",'rx="3"');for(let k=0;k<10;k++)s+=r(x+28+k*10.4,128,4,28,"#4fb59b");});
+ s+=`<path d="M0 115H760" stroke="#bfe0d4" stroke-width="2"/>`;document.getElementById("town").innerHTML=s;}
+
+// ---- the demo's four things
+{const I={
+ lighter:`<path d="M70 190V96h60v94q0 8-8 8H78q-8 0-8-8z" fill="#d9573a"/><rect x="74" y="74" width="52" height="24" rx="4" fill="#cfc4ba"/><rect x="104" y="62" width="18" height="14" rx="4" fill="#8d7a6d"/>${flame(92,66,.62)}<rect x="176" y="24" width="58" height="76" rx="8" fill="#3f8fd0"/>${[0,1,2,3].map(k=>r(184,34+k*15,42,8,"#2a6aa3",'rx="2"')).join("")}<path d="M190 100v34M205 100v34M220 100v34" stroke="#cfc4ba" stroke-width="4"/>`,
+ tablet:`<rect x="20" y="30" width="210" height="130" rx="14" fill="#120d0b"/><rect x="31" y="41" width="188" height="108" rx="6" fill="#a43c27"/><rect x="72" y="58" width="106" height="74" rx="9" fill="#f6ece2"/>${flame(125,98,.36)}<rect x="96" y="108" width="58" height="13" rx="5" fill="#261e1b"/>${[60,125,190].map(x=>`<circle cx="${x}" cy="186" r="17" fill="#ff7a5c" opacity=".35"/><circle cx="${x}" cy="186" r="9" fill="#ff8f73"/>`).join("")}`,
+ laptop:`<rect x="38" y="30" width="174" height="118" rx="9" fill="#120d0b"/><rect x="47" y="39" width="156" height="100" rx="4" fill="#f6ece2"/>${[[0,1],[1,0],[2,0],[3,0],[4,0],[6,0]].map(([k,a])=>r(58+(k%3)*46,50+(k/3|0)*28,38,20,a?"#a43c27":"#d9bfa8",'rx="4"')).join("")}<path d="M16 150h218l-12 18H28z" fill="#cfc4ba"/>`,
+ replay:`<rect x="14" y="62" width="92" height="66" rx="8" fill="#f6ece2"/><path d="M24 80h60M24 95h72M24 110h44" stroke="#261e1b" stroke-width="6" stroke-linecap="round"/><path d="M114 95h34" stroke="#fff3e4" stroke-width="6" stroke-linecap="round"/><path d="M198 34l42 15v38q0 46-42 66-42-20-42-66V49z" fill="#75dac0"/><path d="M182 78l32 32M214 78l-32 32" stroke="#0b4f40" stroke-width="9" stroke-linecap="round"/>`};
+ for(const e of document.querySelectorAll("[data-i]"))e.innerHTML=`<svg viewBox="0 0 250 206" aria-hidden="true">${I[e.dataset.i]}</svg>`;}
+
+// ---- moving through the deck: arrows, space, a clicker, the buttons, a swipe
+const deck=document.getElementById("deck"),S=[...deck.children],win=document.getElementById("win"),root=document.documentElement;
+const wide=()=>innerWidth>=900;
+win.innerHTML=S.map(()=>"<i></i>").join("");
+let at=Math.min(S.length,Math.max(1,+location.hash.slice(1)||1))-1;
+const light=s=>!/night|coral|teal/.test(s.className);
+function mark(){
+ [...win.children].forEach((w,i)=>w.classList.toggle("on",i<=at));
+ win.setAttribute("aria-label",`Slide ${at+1} din ${S.length}`);
+ root.style.setProperty("--navc",light(S[at])?"#261e1b":"#fff3e4");
+ document.getElementById("prev").disabled=at===0;document.getElementById("next").disabled=at===S.length-1;
+ S.forEach((s,i)=>s.classList.toggle("play",i===at));
+ try{history.replaceState(null,"","#"+(at+1));}catch{}
+}
+function go(n,smooth=true){at=Math.min(S.length-1,Math.max(0,n));
+ if(wide())deck.scrollTo({left:at*deck.clientWidth,behavior:smooth&&!matchMedia("(prefers-reduced-motion:reduce)").matches?"smooth":"instant"});
+ mark();}
+let idle=0;
+deck.addEventListener("scroll",()=>{clearTimeout(idle);idle=setTimeout(()=>{if(!wide())return;const n=Math.round(deck.scrollLeft/deck.clientWidth);if(n!==at){at=n;mark();}},140);},{passive:true});
+addEventListener("keydown",e=>{
+ if(!wide()||e.ctrlKey||e.altKey||e.metaKey)return;
+ const k=e.key;
+ if(k==="ArrowRight"||k==="PageDown"||k==="ArrowDown"||(k===" "&&!e.target.closest("button")))go(at+1);
+ else if(k==="ArrowLeft"||k==="PageUp"||k==="ArrowUp"||k==="Backspace")go(at-1);
+ else if(k==="Home")go(0);else if(k==="End")go(S.length-1);
+ else if(k==="f"||k==="F")full();else return;
+ e.preventDefault();});
+function full(){(document.fullscreenElement?document.exitFullscreen():root.requestFullscreen()).catch(()=>{});}
+document.getElementById("prev").onclick=()=>go(at-1);
+document.getElementById("next").onclick=()=>go(at+1);
+document.getElementById("full").onclick=full;
+addEventListener("resize",()=>go(at,false));
+addEventListener("hashchange",()=>{const n=+location.hash.slice(1);if(n&&n-1!==at)go(n-1);});
+go(at,false);
+}</script>
