@@ -76,6 +76,11 @@ type Config struct {
 	MaxSSEClients int
 	MaxMJPEG      int
 
+	// EnergyPrices lets the hub download the hourly electricity prices and
+	// the day's exchange rate (internal/energy/prices.go). Nothing about the
+	// home is sent; off, the prices are simulated.
+	EnergyPrices bool
+
 	// KioskBootstrap is the file that holds the one-time secret the Pi's own
 	// screen signs in with ("" = it signs in with the API token, like any
 	// browser). KioskGroup may read that file: the screen's desktop user.
@@ -148,6 +153,7 @@ func Defaults() Config {
 		AIThreads:       2,
 		MaxSSEClients:   20,
 		MaxMJPEG:        4,
+		EnergyPrices:    true,
 	}
 }
 
@@ -202,6 +208,13 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		}
 		cfg.EncryptedOnly = on
 	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_ENERGY_PRICES")); v != "" {
+		on, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("SMARTHOME_ENERGY_PRICES must be true or false, got %q", v)
+		}
+		cfg.EnergyPrices = on
+	}
 
 	fs := flag.NewFlagSet("smarthome", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -227,6 +240,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.IntVar(&cfg.AIThreads, "ai-threads", cfg.AIThreads, "CPU cores AI detection may use")
 	fs.IntVar(&cfg.MaxSSEClients, "max-sse", cfg.MaxSSEClients, "maximum simultaneous SSE connections")
 	fs.IntVar(&cfg.MaxMJPEG, "max-mjpeg", cfg.MaxMJPEG, "maximum simultaneous MJPEG camera streams")
+	fs.BoolVar(&cfg.EnergyPrices, "energy-prices", cfg.EnergyPrices, "download the hourly electricity prices (off = simulated prices)")
 	fs.StringVar(&cfg.KioskBootstrap, "kiosk-bootstrap", cfg.KioskBootstrap, `file for the one-time secret the Pi's screen signs in with ("" = off)`)
 	fs.StringVar(&cfg.KioskGroup, "kiosk-group", cfg.KioskGroup, "group that may read the kiosk secret (the screen's desktop user)")
 	fs.StringVar(&cfg.HomeName, "home-name", cfg.HomeName, "name of this home, shown on the phones paired with it")
@@ -372,10 +386,10 @@ func (c Config) Validate() error {
 // RedactedSummary returns a log-safe summary containing zero secret values.
 func (c Config) RedactedSummary() string {
 	return fmt.Sprintf(
-		"mode=%s env=%s addr=%s screen_addr=%q building_url=%q sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q home=%q encrypted_only=%t",
+		"mode=%s env=%s addr=%s screen_addr=%q building_url=%q sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q home=%q encrypted_only=%t energy_prices=%t",
 		c.Mode, c.Env, c.Addr, c.ScreenAddr, c.BuildingURL, c.Sim, c.SerialPort, c.Baud, c.SigMode,
 		secretState(c.SigKey), secretState(c.PIN), secretState(c.APIToken),
-		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG, c.KioskBootstrap, c.HomeName, c.EncryptedOnly,
+		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG, c.KioskBootstrap, c.HomeName, c.EncryptedOnly, c.EnergyPrices,
 	)
 }
 

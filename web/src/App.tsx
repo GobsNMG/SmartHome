@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useGSAP } from "@gsap/react";
 import { gsap } from "gsap";
 import {
-  ArrowUpRight, Bell, Building2, Cctv, Flame, House, Lightbulb, LogOut, Moon, Power, ScrollText, Shield, Siren, Sun, ThermometerSun, Users,
+  ArrowUpRight, Bell, Building2, Cctv, Flame, House, Lightbulb, LogOut, Moon, Power, ScrollText, Shield, Siren, Sun, ThermometerSun, Users, Zap,
 } from "lucide-react";
 
 import { Dialog, GlassDock, studioPhoto, useNavigationReducedMotion, type DockItem } from "@/components/ui/glassy-dashboard";
@@ -27,10 +27,14 @@ import {
 
 gsap.registerPlugin(useGSAP);
 
+// Loaded when it is first opened: the charts weigh as much as the rest of the page.
+const EnergyView = lazy(() => import("@/components/smart-home/energy-view"));
+
 const VIEWS = [
   { id: "home", label: "Home", short: "Home", icon: House },
   { id: "security", label: "Security", short: "Security", icon: Shield },
   { id: "devices", label: "Devices", short: "Devices", icon: Lightbulb },
+  { id: "energy", label: "Energy", short: "Energy", icon: Zap },
   { id: "camera", label: "Camera", short: "Camera", icon: Cctv },
   { id: "users", label: "Users", short: "Users", icon: Users },
   { id: "log", label: "Activity log", short: "Log", icon: ScrollText },
@@ -512,6 +516,9 @@ function View({ view, s, events, online }: { view: ViewId; s: HubState; events: 
     case "home": return <HomeView s={s} events={events} online={online} />;
     case "security": return <SecurityView s={s} />;
     case "devices": return <DevicesView s={s} />;
+    case "energy": return (
+      <Suspense fallback={<ViewHead title="Energy" description="Loading…" />}><EnergyView s={s} /></Suspense>
+    );
     case "camera": return <CameraView s={s} events={events} />;
     case "users": return <UsersView s={s} />;
     case "log": return <LogView events={events} />;

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"smarthome/internal/camera"
+	"smarthome/internal/energy"
 	"smarthome/internal/events"
 	"smarthome/internal/hub"
 	"smarthome/internal/monitor"
@@ -45,6 +46,7 @@ type ServerConfig struct {
 	Cam         *camera.Camera
 	Sim         *serial.SimArduino
 	Monitor     *monitor.Collector
+	Energy      *energy.Energy // nil = no energy reports
 	SerialPort  string
 	SnapDir     string
 	BearerToken string
@@ -73,6 +75,7 @@ type Server struct {
 	cam         *camera.Camera
 	sim         *serial.SimArduino
 	mon         *monitor.Collector
+	energy      *energy.Energy
 	serialPort  string
 	snapDir     string
 	bearerToken string
@@ -120,6 +123,7 @@ func NewServer(cfg ServerConfig) *Server {
 		cam:         cfg.Cam,
 		sim:         cfg.Sim,
 		mon:         cfg.Monitor,
+		energy:      cfg.Energy,
 		serialPort:  cfg.SerialPort,
 		snapDir:     filepath.Clean(cfg.SnapDir),
 		bearerToken: cfg.BearerToken,
@@ -217,6 +221,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/stream", s.stream)
 	mux.HandleFunc("GET /api/events", s.withJSONDeadline(s.listEvents(false)))
 	mux.HandleFunc("GET /api/alerts", s.withJSONDeadline(s.listEvents(true)))
+
+	// Solar panels, consumption and the hourly price (internal/energy).
+	mux.HandleFunc("GET /api/energy", s.withJSONDeadline(s.energyReport))
 
 	// Camera & snapshot endpoints (Bearer-authenticated; no ?token= in URL).
 	mux.HandleFunc("GET /api/camera.mjpg", s.mjpeg)
@@ -428,6 +435,24 @@ func (s *Server) listEvents(alerts bool) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, s.events.Query(since, limit, r.URL.Query().Get("kind"), alerts))
 	}
+}
+
+// energyReport answers GET /api/energy?range=today|7d|30d.
+func (s *Server) energyReport(w http.ResponseWriter, r *http.Request) {
+	if s.energy == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "energy reports are off")
+		return
+	}
+	period := r.URL.Query().Get("range")
+	if period == "" {
+		period = energy.Today
+	}
+	report, err := s.energy.Report(period, time.Now())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
 }
 
 func (s *Server) cameraJPEG(w http.ResponseWriter, r *http.Request) {

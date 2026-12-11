@@ -3,7 +3,7 @@
 Fiecare apartament are hub-ul lui, cu Pi-ul și cheia lui. Blocul are o centrală
 de alarmă care rulează același program, pornit în modul bloc. Când un
 apartament detectează foc sau gaz, celelalte apartamente primesc o avertizare
-pe tot ecranul, cu sirenă, iar telefoanele lor primesc o alertă. Avertizarea
+pe tot ecranul, cu sirenă, iar telefoanele cu aplicația deschisă primesc o alertă. Avertizarea
 spune etajul, dar nu și apartamentul.
 
 ```
@@ -77,7 +77,9 @@ rămâne în jurnal ca alertă:
 
 > FIRE in the building, on floor 2: leave by the stairs, do not take the lift
 
-Telefoanele o primesc pe aceeași cale ca orice altă alertă a casei. Butonul
+Telefoanele o primesc pe aceeași cale ca orice altă alertă a casei: doar cât
+aplicația e deschisă pe ecran. Ce îi trebuie ca să le anunțe și din fundal e în
+[MOBILE_BACKGROUND_ALERTS.md](./MOBILE_BACKGROUND_ALERTS.md). Butonul
 **I understand** ascunde avertizarea până când se schimbă alarmele.
 
 ## Ecranul blocului

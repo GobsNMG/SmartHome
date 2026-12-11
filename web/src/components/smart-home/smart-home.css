@@ -396,6 +396,66 @@
   .sh-keypad button { min-block-size: 52px; }
 }
 
+/* ------------------------------------------------------------------ energy
+   Solar and house keep one colour each wherever they are drawn. Both pairs
+   pass the colour-blindness and contrast checks on the card's surface. */
+.gd-app { --en-solar: #b06c00; --en-house: #2f6db3; }
+.gd-app[data-theme="dark"] { --en-solar: #cf8f26; --en-house: #4f97d6; }
+.sh-energy { display: grid; gap: 12px; transition: opacity .15s var(--gd-ease); }
+.sh-energy[data-loading] { opacity: .6; }
+.gd-panel.sh-energy-card { display: block; padding: 0; overflow: hidden; }
+.sh-energy-tiles {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0;
+  min-block-size: 0; padding: 0; border-color: var(--gd-line);
+}
+.sh-energy-tile {
+  display: grid; align-content: start; gap: 4px; min-inline-size: 0; padding: 12px var(--gd-pad-card);
+  border: 0; border-block-end: 2px solid transparent; background: transparent; text-align: start;
+}
+.sh-energy-tile + .sh-energy-tile { border-inline-start: 1px solid var(--gd-line); }
+.sh-energy-tile[aria-pressed="true"] { background: var(--gd-inner); border-block-end-color: var(--gd-primary); }
+.gd-app .sh-energy-tile:focus-visible { outline-offset: -4px; border-radius: var(--gd-radius-control); }
+.sh-energy-label { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-block-size: 20px; font-size: 12px; }
+.sh-energy-value { font-size: 28px; font-weight: 600; line-height: 1.1; letter-spacing: -.01em; font-variant-numeric: normal; white-space: nowrap; }
+.sh-energy-value small { margin-inline-start: 4px; color: var(--gd-muted); font-size: 12px; font-weight: 500; letter-spacing: 0; }
+.sh-energy-detail { color: var(--gd-muted); font-size: 11px; }
+.sh-energy-tile [data-slot="badge"] {
+  --tone: var(--gd-coral);
+  border-color: transparent; background: color-mix(in srgb, var(--tone) 12%, transparent); color: var(--tone);
+}
+.sh-energy-tile [data-slot="badge"][data-good="true"] { --tone: var(--gd-teal); }
+.sh-energy-plot { padding: 12px var(--gd-pad-card); }
+.sh-energy-figure figcaption { display: flex; justify-content: space-between; gap: 12px; margin-block-end: 8px; color: var(--gd-muted); font-size: 12px; }
+.sh-energy-legend { display: flex; gap: 12px; color: var(--gd-ink); }
+.sh-energy-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sh-energy-legend i, .sh-energy-readout i { flex: none; inline-size: 12px; block-size: 2px; border-radius: 1px; }
+.sh-energy-chart { inline-size: 100%; block-size: 300px; aspect-ratio: auto; }
+.sh-energy-readout {
+  display: grid; gap: 4px; min-inline-size: 168px; padding: 8px 12px; border: 1px solid var(--gd-line);
+  border-radius: var(--gd-radius-control); background: var(--gd-surface); font-size: 12px;
+  box-shadow: 0 4px 10px rgb(var(--gd-dark-shadow) / 15%);
+}
+.sh-energy-readout strong { font-weight: 600; }
+.sh-energy-readout span { display: flex; align-items: center; gap: 8px; color: var(--gd-muted); }
+.sh-energy-readout b { margin-inline-start: auto; padding-inline-start: 12px; color: var(--gd-ink); font-weight: 600; }
+.sh-energy-sources { padding-inline: 4px; color: var(--gd-muted); font-size: 12px; line-height: 1.5; }
+.sh-energy-table :is(th, td):not(:first-child) { text-align: end; }
+@media (max-width: 760px) {
+  .sh-energy-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sh-energy-tile:nth-child(odd) { border-inline-start: 0; }
+  .sh-energy-tile:nth-child(n + 3) { border-block-start: 1px solid var(--gd-line); }
+  .sh-energy-chart { block-size: 220px; }
+  .sh-energy-table :is(th, td) { padding-inline: 6px; }
+}
+@media (min-width: 761px) and (max-height: 620px) {
+  .sh-energy-tile { padding-block: 8px; gap: 2px; }
+  .sh-energy-value { font-size: 24px; }
+  .sh-energy-plot { padding-block: 8px; }
+  .sh-energy-chart { block-size: 152px; }
+  .sh-energy { gap: 8px; }
+  .sh-energy-sources { font-size: 11px; }
+}
+
 /* ------------------------------------------------------------- Bearer auth additions */
 .sh-connect-wrap { max-inline-size: 520px; }
 .sh-connect-form { display: grid; gap: 12px; }

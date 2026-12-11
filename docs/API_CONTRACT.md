@@ -549,7 +549,7 @@ Proiectarea e în [BUILDING.md](./BUILDING.md).
 
 **Pe hub-ul apartamentului**
 
-- `GET /api/state` are în plus câmpul `building`, care lipsește dacă blocul nu e configurat: `{linked, building, name, floor, url, online, error?, removed?, alarms: [{kind: "fire"|"gas", floor, since}], test}`. Aplicația mobilă îl poate afișa ca atare. Avertizarea ajunge oricum pe telefon ca alertă obișnuită, pe `GET /api/stream`.
+- `GET /api/state` are în plus câmpul `building`, care lipsește dacă blocul nu e configurat: `{linked, building, name, floor, url, online, error?, removed?, alarms: [{kind: "fire"|"gas", floor, since}], test}`. Aplicația mobilă îl poate afișa ca atare. Avertizarea ajunge oricum la aplicația deschisă, ca alertă obișnuită, pe `GET /api/stream`.
 - `POST /api/building/link {url, code, pin}` → `{ok, building, name, floor}`. Merge doar de pe ecranul Pi-ului, cu PIN-ul casei.
 - `POST /api/building/unlink {pin}`. Merge doar de pe ecranul Pi-ului.
 
@@ -576,6 +576,44 @@ Proiectarea e în [BUILDING.md](./BUILDING.md).
 | `POST /api/building/test {on}` | Pornește sau oprește testul de alarmă. |
 
 ---
+
+### 3.11 Energie (implementat, `internal/energy`)
+
+#### `GET /api/energy?range=today|7d|30d`
+- **Auth:** token, sesiunea kiosk sau canalul criptat. Fără `range` înseamnă `today`. Un `range` necunoscut primește `400`.
+- **Răspuns `200 OK`:**
+```json
+{
+  "range": "today",
+  "at": "2026-12-11T12:40:00+02:00",
+  "now": {"solar_w": 1850, "house_w": 420, "price": 1.31},
+  "points": [
+    {"t": "2026-12-11T11:00:00+02:00", "produced": {"kwh": 2.02, "ron": 2.64}, "used": {"kwh": 0.38, "ron": 0.5}, "price": 1.31},
+    {"t": "2026-12-11T12:00:00+02:00", "produced": {"kwh": 1.3, "ron": 1.7}, "used": {"kwh": 0.27, "ron": 0.35}, "price": 1.31, "partial": true},
+    {"t": "2026-12-11T13:00:00+02:00", "price": 1.28}
+  ],
+  "total": {"produced": {"kwh": 6.6, "ron": 8.7}, "used": {"kwh": 4.4, "ron": 5.6}, "balance": {"kwh": 2.2, "ron": 3.1}, "price": 1.42},
+  "previous": {"produced": {}, "used": {}, "balance": {}, "price": 1.45},
+  "price_source": "market",
+  "rate_date": "2026-12-10",
+  "panels_kwp": 5,
+  "simulated": true
+}
+```
+- **`points`:** pentru `today`, cele 24 de ore ale zilei. Orele care urmează au doar prețul, iar ora curentă are `partial`. Pentru `7d` și `30d`, zile întregi, până ieri inclusiv.
+- **`balance`:** produs minus consumat. Negativ înseamnă luat din rețea. În RON, fiecare oră e socotită la prețul ei.
+- **`previous`:** ieri până la aceeași oră, respectiv cele 7 sau 30 de zile de dinainte.
+
+**Ce e real și ce e simulat**
+
+| Dată | Sursă |
+|---|---|
+| Prețul orar | piața pentru ziua următoare (PZU) din România, de la `api.energy-charts.info`, la cursul BNR. Fără transport, distribuție, taxe și TVA, deci mai mic decât pe factură. |
+| Panourile (5 kW) | simulate: poziția reală a soarelui la Galați și un cer inventat, același pentru o zi dată |
+| Aparatele din dashboard | puterea lor (ele însele simulate) adunată la 5 s și păstrată pe ore în `data/energy.json` |
+| Restul casei și orele în care hub-ul nu măsura | simulate |
+
+`price_source` e `market`, `simulated` (fără internet sau cu `SMARTHOME_ENERGY_PRICES=false`) sau `mixed`. Prețurile se păstrează în `data/prices.json`, deci merg și fără internet cât timp ziua e deja descărcată. Hub-ul cere doar țara și zilele; nu trimite nimic despre casă. Datele de piață sunt oferite de energy-charts.info doar pentru uz privat și intern.
 
 ## 4. Aliniere Tipuri TypeScript (`SmarHomeApp/mobile`)
 

@@ -394,6 +394,80 @@ export async function api<T = { ok: boolean }>(path: string, body: object = {}):
   }
 }
 
+// ------------------------------------------------------------------ energy
+
+export type EnergyRange = "today" | "7d" | "30d";
+
+/** An amount of electricity and what it is worth. */
+export interface Amount { kwh: number; ron: number }
+
+export interface EnergyTotals {
+  produced: Amount;
+  used: Amount;
+  /** Produced less used: negative came from the grid. */
+  balance: Amount;
+  price: number;
+}
+
+/** GET /api/energy (internal/energy/energy.go Report). */
+export interface EnergyReport {
+  range: EnergyRange;
+  at: string;
+  now: { solar_w: number; house_w: number; price: number };
+  /** Hours of today, or full days up to yesterday. Hours to come have only a price. */
+  points: { t: string; produced?: Amount; used?: Amount; price: number; partial?: boolean }[];
+  total: EnergyTotals;
+  previous: EnergyTotals;
+  price_source: "market" | "simulated" | "mixed";
+  rate_date?: string;
+  panels_kwp: number;
+  simulated: boolean;
+}
+
+/**
+ * The energy report of a range, asked again every 15 s and when watts (the
+ * appliances' draw) changes. The last report stays while the next one loads:
+ * compare report.range with range.
+ */
+export function useEnergy(range: EnergyRange, watts: number) {
+  const { credential, onUnauthorized } = useAuthSession();
+  const [report, setReport] = useState<EnergyReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const unauthorized = useRef(onUnauthorized);
+  useEffect(() => { unauthorized.current = onUnauthorized; });
+
+  useEffect(() => {
+    const stop = new AbortController();
+    const load = async () => {
+      const { signal, cleanup } = withTimeout(stop.signal, DEFAULT_TIMEOUT_MS);
+      try {
+        const r = await fetch(`/api/energy?range=${range}`, { headers: authHeaders(credential), cache: "no-store", signal });
+        const text = await r.text();
+        if (!r.ok) {
+          const err = parseApiError(r.status, r.statusText, text);
+          if (r.status === 401) unauthorized.current(err.message);
+          throw new ApiError(r.status, err.code, err.message);
+        }
+        if (stop.signal.aborted) return;
+        setReport(JSON.parse(text) as EnergyReport);
+        setError(null);
+      } catch (e) {
+        if (!stop.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        cleanup();
+      }
+    };
+    void load();
+    const timer = window.setInterval(load, 15_000);
+    return () => {
+      stop.abort();
+      window.clearInterval(timer);
+    };
+  }, [credential, range, watts]);
+
+  return { report, error };
+}
+
 export const snapshotURL = (name: string) => `/api/snapshots/${encodeURIComponent(name)}`;
 
 /**
