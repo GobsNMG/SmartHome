@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# The Pi's simulated apartments, on stage (deploy/sims/README.md).
+#   smarthome-demo status            each apartment: its link and its alarms
+#   smarthome-demo link FILE         links them to the building, one code per
+#                                    line, as deploy/building/demo-codes.sh prints
+#   smarthome-demo fire APT          a fire in one apartment
+#   smarthome-demo gas APT           a gas leak
+#   smarthome-demo clear APT|all     back to normal
+#   smarthome-demo unlink APT|all    unlinks from the building
+# APT is the apartment's number here (1-5) or its name in the building ("Ap. 4").
+# Runs as the desktop user, without sudo. ~/.config/smarthome-demo/sims (0600)
+# holds each apartment's port, token and PIN. They go to curl on its standard
+# input, never on a command line.
+set -euo pipefail
+conf="${SMARTHOME_DEMO_CONF:-$HOME/.config/smarthome-demo/sims}"
+[ -r "$conf" ] || { echo "no $conf: run deploy/sims/install.sh first" >&2; exit 1; }
+
+declare -A PORT TOKEN PIN
+SIMS=()
+while read -r i port token pin; do
+  [[ "$i" =~ ^[0-9]+$ ]] || continue
+  PORT[$i]=$port; TOKEN[$i]=$token; PIN[$i]=$pin; SIMS+=("$i")
+done <"$conf"
+
+# call N METHOD PATH [JSON]: the body, then the HTTP status on its own line.
+call() {
+  local n=$1 method=$2 path=$3 body=${4-}
+  {
+    printf 'header = "Authorization: Bearer %s"\n' "${TOKEN[$n]}"
+    printf 'header = "Content-Type: application/json"\nheader = "X-Smarthome: 1"\n'
+    if [ -n "$body" ]; then printf 'data = "%s"\n' "${body//\"/\\\"}"; fi
+  } | curl -sS --max-time 20 -K - -X "$method" -w '\n%{http_code}' "http://127.0.0.1:${PORT[$n]}$path" 2>&1 || true
+}
+status_of() { tail -n1 <<<"$1"; }
+body_of() { sed '$d' <<<"$1"; }
+floor_name() { if [ "$1" = 0 ]; then echo "ground floor"; else echo "floor $1"; fi; }
+json() { python3 -I -c "$1" "${@:2}"; }
+
+# The apartment's name in the building, or nothing.
+name_of() {
+  body_of "$(call "$1" GET /api/state)" | json 'import json,sys
+try: b = json.load(sys.stdin).get("building") or {}
+except Exception: b = {}
+print(b.get("name", "") if b.get("linked") else "")' 2>/dev/null || true
+}
+
+resolve() {
+  local want=$1 n
+  if [ "$want" = all ]; then echo "${SIMS[@]}"; return; fi
+  if [[ "$want" =~ ^[0-9]+$ && -n "${PORT[$want]-}" ]]; then echo "$want"; return; fi
+  for n in "${SIMS[@]}"; do
+    if [ "$(name_of "$n" | tr '[:upper:]' '[:lower:]')" = "$(tr '[:upper:]' '[:lower:]' <<<"$want")" ]; then echo "$n"; return; fi
+  done
+  echo "no apartment \"$want\": a number (${SIMS[*]}) or its name in the building" >&2
+  exit 1
+}
+
+# post N PATH JSON WHAT
+post() {
+  local out; out="$(call "$1" POST "$2" "$3")"
+  if [ "$(status_of "$out")" = 200 ]; then echo "apartment $1: $4"
+  else echo "apartment $1: FAILED ($(status_of "$out")) $(body_of "$out" | head -c 200)" >&2; return 1; fi
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+  status)
+    for n in "${SIMS[@]}"; do
+      out="$(call "$n" GET /api/state)"
+      if [ "$(status_of "$out")" != 200 ]; then
+        echo "apartment $n  127.0.0.1:${PORT[$n]}  not answering ($(status_of "$out"))"; continue
+      fi
+      body_of "$out" | json 'import json,sys
+s = json.load(sys.stdin); n, port = sys.argv[1], sys.argv[2]
+b = s.get("building") or {}; sn = s.get("sensors") or {}
+def floor(f): return "ground floor" if not f else "floor %s" % f
+own = []
+if sn.get("temp_level") == "alarm": own.append("FIRE")
+if sn.get("gas_level") == "emergency": own.append("GAS")
+if not b.get("linked"): link = "not linked"
+elif b.get("removed"): link = "removed by the building"
+else:
+    link = "%s, %s of %s, %s" % (b.get("name"), floor(b.get("floor")), b.get("building"),
+                                 "online" if b.get("online") else "building not answering")
+line = "apartment %s  127.0.0.1:%s  %s  .  own alarm: %s" % (n, port, link, " + ".join(own) or "none")
+warn = ", ".join("%s on %s" % (a.get("kind"), floor(a.get("floor"))) for a in b.get("alarms") or [])
+if warn: line += "  .  warned: " + warn
+if b.get("test"): line += "  .  test alarm"
+print(line)' "$n" "${PORT[$n]}"
+    done ;;
+  link)
+    file="${2:?link FILE (or - for standard input)}"; [ "$file" = - ] && file=/dev/stdin
+    i=0 linked=0
+    while IFS=$'\t' read -r name floor url code; do
+      [ -n "${code:-}" ] || continue
+      n="${SIMS[$i]:-}"; i=$((i + 1))
+      [ -n "$n" ] || { echo "more codes than apartments: $name stays unlinked" >&2; break; }
+      out="$(call "$n" POST /api/building/link "{\"url\":\"$url\",\"code\":\"$code\",\"pin\":\"${PIN[$n]}\"}")"
+      if [ "$(status_of "$out")" = 200 ]; then
+        echo "apartment $n: linked as $name, $(floor_name "$floor")"; linked=$((linked + 1))
+      else
+        echo "apartment $n: FAILED to link as $name ($(status_of "$out")) $(body_of "$out" | head -c 200)" >&2
+      fi
+    done <"$file"
+    [ "$linked" -gt 0 ] ;;
+  fire|gas|clear|unlink)
+    targets="$(resolve "${2:?$cmd APT}")" || exit 1
+    for n in $targets; do
+      case "$cmd" in
+        fire) post "$n" /api/sim/heat '{"on":true}' "heat on: the fire alarm starts after 3 readings at 40 °C or more" ;;
+        gas) post "$n" /api/sim/gas '{"on":true}' "gas leak on" ;;
+        clear) post "$n" /api/sim/heat '{"on":false}' "" >/dev/null &&
+                 post "$n" /api/sim/gas '{"on":false}' "heat and gas off: the alarm ends after about 15 s of normal readings" ;;
+        unlink) post "$n" /api/building/unlink "{\"pin\":\"${PIN[$n]}\"}" "unlinked" || true ;;
+      esac
+    done ;;
+  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

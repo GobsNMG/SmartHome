@@ -14,7 +14,7 @@ import (
 func TestServeWaitsForAnAddressThePiDoesNotHaveYet(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, &http.Server{}, "192.0.2.1:0") }() // TEST-NET-1: never on this machine
+	go func() { done <- serve(ctx, &http.Server{}, "192.0.2.1:0", "test") }() // TEST-NET-1: never on this machine
 	select {
 	case err := <-done:
 		t.Fatalf("gave up at once: %v", err)
@@ -38,7 +38,7 @@ func TestServeFailsOnAPortInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	if err := serve(context.Background(), &http.Server{}, ln.Addr().String()); err == nil || errors.Is(err, http.ErrServerClosed) {
+	if err := serve(context.Background(), &http.Server{}, ln.Addr().String(), "test"); err == nil || errors.Is(err, http.ErrServerClosed) {
 		t.Fatalf("port in use: %v", err)
 	}
 }

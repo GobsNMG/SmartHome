@@ -166,6 +166,18 @@ func (k *kioskAuth) exchange(secret string) (string, error) {
 		// The secret just used is spent anyway; the next one waits for a restart.
 		log.Printf("kiosk: could not write a new secret: %v", err)
 	}
+	return k.newSessionLocked()
+}
+
+// open starts a screen session for a screen that proved itself another way:
+// a building's screen, with the PIN (building.go).
+func (k *kioskAuth) open() (string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.newSessionLocked()
+}
+
+func (k *kioskAuth) newSessionLocked() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -251,8 +263,23 @@ func hashKioskID(id string) string {
 }
 
 func isLoopback(r *http.Request) bool {
+	if on, _ := r.Context().Value(screenKey{}).(bool); on {
+		return true
+	}
 	ip := net.ParseIP(clientIP(r))
 	return ip != nil && ip.IsLoopback()
+}
+
+type screenKey struct{}
+
+// ScreenListener marks what arrives on a listener for the screen only, as if
+// it came from the machine itself: a building's hub in a container, whose
+// screen port Docker publishes on the computer's 127.0.0.1 alone, sees the
+// container's gateway instead of loopback (deploy/building).
+func ScreenListener(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), screenKey{}, true)))
+	})
 }
 
 type kioskKey struct{}

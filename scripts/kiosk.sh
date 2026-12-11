@@ -36,7 +36,10 @@ fi
 # The session lives in memory (incognito), so Chromium needs no desktop
 # keyring: without --password-store=basic it asks at every boot to unlock
 # one, on top of the dashboard (autologin leaves the keyring locked).
+# --autoplay-policy: the building's warning sounds its siren even when
+# nobody has touched the screen since it started (web/src/lib/siren.ts).
 exec chromium --kiosk --incognito --password-store=basic --noerrdialogs --disable-infobars \
   --disable-translate --disable-features=TranslateUI --overscroll-history-navigation=0 \
   --disable-pinch --check-for-update-interval=31536000 --ozone-platform=wayland \
+  --autoplay-policy=no-user-gesture-required \
   "$open"

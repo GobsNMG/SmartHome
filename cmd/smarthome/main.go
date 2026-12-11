@@ -34,6 +34,10 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	log.Printf("smarthome starting: %s", cfg.RedactedSummary())
+	if cfg.Mode == config.ModeBuilding {
+		runBuilding(cfg)
+		return
+	}
 
 	verifier, err := serial.NewVerifier(cfg.SigMode, cfg.SigKey)
 	if err != nil {
@@ -160,6 +164,7 @@ func main() {
 	}
 
 	go link.Run(ctx)
+	go srv.RunBuildingLink(ctx)
 	go func() {
 		tick := time.NewTicker(200 * time.Millisecond)
 		push := time.NewTicker(160 * time.Millisecond)
@@ -193,7 +198,9 @@ func main() {
 	addrs := cfg.Addrs()
 	served := make(chan error, len(addrs))
 	for _, addr := range addrs {
-		go func() { served <- serve(ctx, httpSrv, addr) }()
+		go func() {
+			served <- serve(ctx, httpSrv, addr, "Bearer token or the Pi's kiosk session on /api/* except /api/health")
+		}()
 	}
 	for range addrs {
 		if err := <-served; err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -205,13 +212,13 @@ func main() {
 // serve listens on addr until shutdown. An address the Pi does not have yet
 // (the Wi-Fi still connecting at boot) is tried again every 2 s, without
 // holding up the others: the Pi's screen on 127.0.0.1 works at once.
-func serve(ctx context.Context, srv *http.Server, addr string) error {
+func serve(ctx context.Context, srv *http.Server, addr, what string) error {
 	var lc net.ListenConfig
 	waiting := false
 	for {
 		ln, err := lc.Listen(ctx, "tcp", addr)
 		if err == nil {
-			log.Printf("listening on http://%s (Bearer token or the Pi's kiosk session on /api/* except /api/health)", addr)
+			log.Printf("listening on http://%s (%s)", addr, what)
 			return srv.Serve(ln)
 		}
 		if !errors.Is(err, syscall.EADDRNOTAVAIL) {

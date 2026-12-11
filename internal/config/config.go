@@ -88,7 +88,24 @@ type Config struct {
 	// EncryptedOnly closes the API to the network except for the encrypted
 	// channel: phones must pair with their own key (docs/API_CONTRACT.md §2.3).
 	EncryptedOnly bool
+
+	// Mode is "home" (a home's hub, the default) or "building": a building's
+	// alarm hub, which apartments link to (docs/BUILDING.md). HomeName is
+	// then the building's name.
+	Mode string
+	// ScreenAddr is an extra listen address for the building's screen only:
+	// what arrives there counts as from this computer. In a container, where
+	// the screen port is published on the computer's 127.0.0.1 alone.
+	ScreenAddr string
+	// BuildingURL is the address apartments reach a building on, shown with
+	// each link code (a container cannot know it).
+	BuildingURL string
 }
+
+const (
+	ModeHome     = "home"
+	ModeBuilding = "building"
+)
 
 // Addrs lists the addresses to listen on: Addr holds one, or several
 // separated by commas (the Pi's screen on 127.0.0.1, the phone on the LAN or
@@ -108,6 +125,7 @@ func (c Config) Addrs() []string {
 func Defaults() Config {
 	return Config{
 		Env:             EnvDevelopment,
+		Mode:            ModeHome,
 		Addr:            "127.0.0.1:8080",
 		SerialPort:      "auto",
 		Baud:            115200,
@@ -168,6 +186,15 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	if v := strings.TrimSpace(getenv("SMARTHOME_HOME_NAME")); v != "" {
 		cfg.HomeName = v
 	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_MODE")); v != "" {
+		cfg.Mode = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_SCREEN_ADDR")); v != "" {
+		cfg.ScreenAddr = v
+	}
+	if v := strings.TrimSpace(getenv("SMARTHOME_BUILDING_URL")); v != "" {
+		cfg.BuildingURL = v
+	}
 	if v := strings.TrimSpace(getenv("SMARTHOME_ENCRYPTED_ONLY")); v != "" {
 		on, err := strconv.ParseBool(v)
 		if err != nil {
@@ -204,12 +231,16 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&cfg.KioskGroup, "kiosk-group", cfg.KioskGroup, "group that may read the kiosk secret (the screen's desktop user)")
 	fs.StringVar(&cfg.HomeName, "home-name", cfg.HomeName, "name of this home, shown on the phones paired with it")
 	fs.BoolVar(&cfg.EncryptedOnly, "encrypted-only", cfg.EncryptedOnly, "from the network, answer phones only over the encrypted channel")
+	fs.StringVar(&cfg.Mode, "mode", cfg.Mode, `"home" (a home's hub) or "building" (a building's alarm hub)`)
+	fs.StringVar(&cfg.ScreenAddr, "screen-addr", cfg.ScreenAddr, "building mode: a listen address for the building's screen only")
+	fs.StringVar(&cfg.BuildingURL, "building-url", cfg.BuildingURL, "building mode: the address apartments reach it on")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}
 
 	cfg.Env = strings.ToLower(strings.TrimSpace(cfg.Env))
+	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
 	cfg.SigMode = strings.ToLower(strings.TrimSpace(cfg.SigMode))
 	cfg.RFIDAuthority = strings.ToLower(strings.TrimSpace(cfg.RFIDAuthority))
 
@@ -242,8 +273,19 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("invalid SMARTHOME_ENV %q (must be development, test, or production)", c.Env)
 	}
+	if c.Mode != ModeHome && c.Mode != ModeBuilding {
+		return fmt.Errorf("invalid mode %q (home or building)", c.Mode)
+	}
 	if len(c.Addrs()) == 0 {
 		return errors.New("addr must not be empty")
+	}
+	if c.ScreenAddr != "" {
+		if c.Mode != ModeBuilding {
+			return errors.New("screen-addr is for building mode only")
+		}
+		if _, port, err := net.SplitHostPort(c.ScreenAddr); err != nil || port == "" {
+			return fmt.Errorf("invalid screen address %q (host:port)", c.ScreenAddr)
+		}
 	}
 	for _, a := range c.Addrs() {
 		if _, port, err := net.SplitHostPort(a); err != nil || port == "" {
@@ -265,6 +307,14 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.DataDir) == "" {
 		return errors.New("data directory must not be empty")
+	}
+	if c.Mode == ModeBuilding {
+		// A building has no Arduino, camera or token: its screen opens with
+		// the PIN, its apartments with their own keys.
+		if c.PIN == "" || len(c.PIN) < 6 || insecurePINs[c.PIN] {
+			return errors.New("a building needs SMARTHOME_PIN: at least 6 characters, not a known default")
+		}
+		return nil
 	}
 	switch c.SigMode {
 	case "fnv16", "hmac", "hmac-sha256", "none":
@@ -322,8 +372,8 @@ func (c Config) Validate() error {
 // RedactedSummary returns a log-safe summary containing zero secret values.
 func (c Config) RedactedSummary() string {
 	return fmt.Sprintf(
-		"env=%s addr=%s sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q home=%q encrypted_only=%t",
-		c.Env, c.Addr, c.Sim, c.SerialPort, c.Baud, c.SigMode,
+		"mode=%s env=%s addr=%s screen_addr=%q building_url=%q sim=%t serial=%s baud=%d sig_mode=%s sig_key=%s pin=%s api_token=%s gas_alarm_below=%d temp_alarm_above=%.1f camera=%t max_sse=%d max_mjpeg=%d kiosk_bootstrap=%q home=%q encrypted_only=%t",
+		c.Mode, c.Env, c.Addr, c.ScreenAddr, c.BuildingURL, c.Sim, c.SerialPort, c.Baud, c.SigMode,
 		secretState(c.SigKey), secretState(c.PIN), secretState(c.APIToken),
 		c.GasAlarmBelow, c.TempAlarmAbove, c.CameraEnabled, c.MaxSSEClients, c.MaxMJPEG, c.KioskBootstrap, c.HomeName, c.EncryptedOnly,
 	)

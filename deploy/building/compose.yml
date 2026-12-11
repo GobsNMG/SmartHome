@@ -1,0 +1,48 @@
+# One building's alarm hub, locked down (docs/BUILDING.md, README.md here).
+#   docker compose up -d --build     start (builds the image, offline)
+#   docker compose logs -f           what it does
+#   docker compose down              stop (the volume keeps the keys)
+#
+# A complex with more buildings adds one service per building: the same
+# image, its own volume (keys), network and ports.
+name: smarthome-buildings
+
+services:
+  bloc-a:
+    build: .
+    image: smarthome-building:1
+    env_file: building.env          # SMARTHOME_PIN, the name, the address
+    environment:
+      SMARTHOME_ENV: production
+      SMARTHOME_ADDR: ":8091"         # apartments, encrypted channel only
+      SMARTHOME_SCREEN_ADDR: ":8090"  # the screen, published on 127.0.0.1 only
+      TZ: Europe/Bucharest
+    ports:
+      # The screen opens on this laptop only: nobody on the network reaches it.
+      - "127.0.0.1:8090:8090"
+      # The apartments: on the demo router's address only, not on every
+      # network the laptop joins. (Docker's published ports go around ufw.)
+      - "${LAN_IP:?set LAN_IP in .env: the laptop's address on the demo router}:8091:8091"
+    volumes:
+      - bloc-a-data:/data
+    networks: [bloc-a]
+    user: "10001:10001"
+    read_only: true                   # the image cannot change; /data alone is written
+    cap_drop: [ALL]                   # no Linux privilege at all
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m                   # one building under attack cannot starve the others
+    memswap_limit: 128m
+    pids_limit: 64
+    cpus: 0.5
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+networks:
+  bloc-a:                             # its own network: no other container sees it
+    driver: bridge
+
+volumes:
+  bloc-a-data:

@@ -24,6 +24,8 @@ export type Tone = "teal" | "coral" | "ochre" | "ink";
 
 export interface HealthResponse {
   status: string;
+  /** "building": this hub is a building's alarm hub (internal/api/building.go). */
+  mode?: "home" | "building";
   backend_ok: boolean;
   serial_connected: boolean;
   serial_online: boolean;
@@ -123,7 +125,53 @@ export interface HubState {
   /** This home's name, and the phones paired with it (internal/api/phones.go). */
   home?: string;
   phones?: Phone[];
+  /** The link to the building's alarm hub, and its warning (internal/api/buildinglink.go). */
+  building?: BuildingLink;
 }
+
+/** An alarm in another apartment, as the building tells it: the floor, never the apartment. */
+export interface BuildingAlarm { kind: "fire" | "gas"; floor: number; since: string }
+
+export interface BuildingLink {
+  linked: boolean;
+  building?: string;
+  /** This apartment, as the building named it. */
+  name?: string;
+  floor: number;
+  url?: string;
+  online: boolean;
+  error?: string;
+  removed?: boolean;
+  alarms: BuildingAlarm[];
+  test: boolean;
+}
+
+/** An apartment on the building's screen. */
+export interface Apartment {
+  id: string;
+  name: string;
+  floor: number;
+  linked: string;
+  last_seen?: string;
+  online: boolean;
+  sim: boolean;
+  gas?: string;
+  fire?: string;
+}
+
+/** What a building's alarm hub shows on its screen (GET /api/state in building mode). */
+export interface BuildingState {
+  mode: "building";
+  name: string;
+  now: string;
+  url?: string;
+  apartments: Apartment[];
+  test?: string;
+  /** An alarm the screen has not acknowledged yet: it keeps sounding. */
+  unacked: boolean;
+}
+
+export const floorName = (floor: number) => (floor === 0 ? "Ground floor" : `Floor ${floor}`);
 
 /** encrypted: the phone talks over the encrypted channel, not with a token. */
 export type Phone = { id: string; name: string; paired: string; last_seen: string; encrypted?: boolean };
@@ -270,6 +318,26 @@ export async function openKioskSession(bootstrap: string): Promise<void> {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Smarthome": "1" },
       body: JSON.stringify({ bootstrap }),
+      cache: "no-store",
+      signal,
+    });
+    if (!r.ok) {
+      const err = parseApiError(r.status, r.statusText, await r.text().catch(() => ""));
+      throw new ApiError(r.status, err.code, err.message);
+    }
+  } finally {
+    cleanup();
+  }
+}
+
+/** The building's screen signs in with the building's PIN (from its own computer only). */
+export async function signInWithPIN(pin: string): Promise<void> {
+  const { signal, cleanup } = withTimeout(undefined, DEFAULT_TIMEOUT_MS);
+  try {
+    const r = await fetch("/api/auth/pin-session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Smarthome": "1" },
+      body: JSON.stringify({ pin }),
       cache: "no-store",
       signal,
     });
@@ -447,12 +515,12 @@ export async function connectMJPEG(
  * when it reconnects to a hub with other files (an update), the page reloads
  * itself, since the kiosk has no address bar and often no keyboard.
  */
-export function useHub(
+export function useHub<S = HubState>(
   credential: Credential,
   onAlert?: (e: HubEvent) => void,
   onUnauthorized?: (reason: string) => void,
 ) {
-  const [state, setState] = useState<HubState | null>(null);
+  const [state, setState] = useState<S | null>(null);
   const [events, setEvents] = useState<HubEvent[]>([]);
   const [connected, setConnected] = useState(true);
   const alert = useRef(onAlert);
@@ -542,7 +610,7 @@ export function useHub(
                   if (v) version = v;
                   backoffMs = 1000;
                 } else if (msg.event === "state") {
-                  setState(JSON.parse(msg.data) as HubState);
+                  setState(JSON.parse(msg.data) as S);
                   setConnected(true);
                   backoffMs = 1000;
                 } else if (msg.event === "event") {

@@ -28,3 +28,7 @@ __pycache__/
 
 # Node
 node_modules/
+
+# The building's image is built from these (deploy/building/build.sh)
+deploy/building/smarthome-amd64*
+deploy/building/smarthome-building.tar.gz

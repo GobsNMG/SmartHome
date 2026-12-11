@@ -417,3 +417,47 @@
   display: grid; place-items: center; inline-size: 100%; block-size: 100%; min-block-size: 72px;
   color: rgb(255 244 235 / 55%); background: #110d0b; font-size: 12px; font-weight: 500;
 }
+
+/* ------------------------------------------------------------------ building
+   The building's screen (building-view.tsx) and this home's side of it
+   (building-link.tsx). Floors read top to bottom like the building itself;
+   an apartment's card stays quiet until it has an alarm. */
+.sh-floors { display: grid; gap: 12px; }
+.sh-floor { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: start; gap: 12px; }
+.sh-floor > h2 { margin: 0; padding-block-start: 12px; color: var(--gd-muted); font-size: 13px; font-weight: 500; }
+.sh-apts { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+.sh-apt {
+  position: relative; display: grid; gap: 8px; padding: 12px 40px 12px 12px;
+  border: 1px solid var(--gd-line); border-radius: var(--gd-radius-control); background: var(--gd-inner);
+}
+.sh-apt header { display: flex; align-items: baseline; gap: 8px; }
+.sh-apt strong { font-size: 15px; font-weight: 600; }
+.sh-apt small { color: var(--gd-muted); font-size: 11px; }
+.sh-apt[data-state="offline"] { opacity: .72; }
+.sh-apt:is([data-state="fire"], [data-state="gas"]) { border-color: var(--gd-coral); background: color-mix(in oklab, var(--gd-coral) 14%, var(--gd-inner)); }
+.sh-apt[data-state="fire"] strong, .sh-apt[data-state="gas"] strong { color: var(--gd-coral); }
+.sh-apt-remove { position: absolute; inset-block-start: 6px; inset-inline-end: 6px; inline-size: 28px; block-size: 28px; opacity: .55; }
+.sh-apt-remove:hover, .sh-apt-remove:focus-visible { opacity: 1; }
+.sh-apt-remove svg { width: 14px; height: 14px; }
+.sh-bld-alarms { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.sh-bld-alarms li { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 8px; align-items: center; }
+.sh-bld-alarms svg { width: 18px; height: 18px; color: var(--gd-coral); }
+.sh-bld-alarms strong { font-size: 16px; }
+.sh-bld-alarms span { grid-column: 2; color: var(--gd-muted); font-size: 13px; }
+.sh-bld-dialog { max-inline-size: min(calc(100% - 24px), 460px); }
+.sh-bld-code { display: grid; gap: 12px; }
+.sh-bld-code dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; align-items: baseline; margin: 0; }
+.sh-bld-code dt { color: var(--gd-muted); font-size: 12px; }
+.sh-bld-code dd { margin: 0; }
+.sh-bld-code-big { font-size: 26px; font-weight: 600; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
+.sh-link-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 8px; margin-block-end: 8px; }
+.sh-link-fields .sh-kbd-input { margin: 0; display: grid; gap: 2px; text-align: start; font-variant-numeric: tabular-nums; cursor: pointer; }
+.sh-link-fields .sh-kbd-input small { color: var(--gd-muted); font-size: 11px; font-weight: 500; }
+.sh-link-fields .sh-kbd-input[data-active="true"] { border-color: var(--gd-primary); }
+.sh-bld-warning[data-kind="test"] { border-color: var(--gd-ochre); }
+.sh-bld-warning[data-kind="test"] h2 { color: var(--gd-ochre); }
+.sh-inline-icon { display: inline; width: 14px; height: 14px; vertical-align: -2px; }
+@media (max-width: 760px) {
+  .sh-floor { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .sh-floor > h2 { padding-block-start: 0; }
+}

@@ -186,3 +186,26 @@ func TestDevRealHardwareRequiresSigKey(t *testing.T) {
 		t.Fatalf("expected SMARTHOME_SIG_KEY error for non-sim mode, got %v", err)
 	}
 }
+
+func TestBuildingMode(t *testing.T) {
+	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+	cfg, err := Load([]string{"-mode=building"}, env(map[string]string{"SMARTHOME_PIN": "849201", "SMARTHOME_SCREEN_ADDR": ":8090", "SMARTHOME_ADDR": ":8091"}))
+	if err != nil {
+		t.Fatalf("a building needs no token, Arduino key or camera: %v", err)
+	}
+	if cfg.Mode != ModeBuilding || cfg.ScreenAddr != ":8090" || !strings.Contains(cfg.RedactedSummary(), "mode=building") {
+		t.Fatalf("%+v", cfg)
+	}
+	if _, err := Load([]string{"-mode=building"}, env(map[string]string{})); err == nil {
+		t.Fatal("a building without a PIN")
+	}
+	if _, err := Load([]string{"-mode=building"}, env(map[string]string{"SMARTHOME_PIN": "123456"})); err == nil {
+		t.Fatal("a building with a known default PIN")
+	}
+	if _, err := Load([]string{"-mode=tower"}, env(map[string]string{"SMARTHOME_PIN": "849201"})); err == nil {
+		t.Fatal("an unknown mode")
+	}
+	if _, err := Load([]string{"-screen-addr=:8090", "-sim"}, env(map[string]string{"SMARTHOME_API_TOKEN": strings.Repeat("a", 32)})); err == nil {
+		t.Fatal("a screen address on a home's hub")
+	}
+}

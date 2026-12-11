@@ -87,6 +87,10 @@ type Server struct {
 	hubKey      *ecdh.PrivateKey // the Pi's own key for the encrypted channel
 	sessions    *secSessions
 	secureOnly  bool
+	// link: this home's link to its building's alarm hub (buildinglink.go);
+	// bld: set when this hub IS a building's alarm hub (building.go).
+	link *buildingLink
+	bld  *building
 }
 
 func NewServer(cfg ServerConfig) *Server {
@@ -98,11 +102,12 @@ func NewServer(cfg ServerConfig) *Server {
 	if sse == nil {
 		sse = NewSSEHub(20)
 	}
-	kioskStore, phoneStore, keyStore := "", "", ""
+	kioskStore, phoneStore, keyStore, linkStore := "", "", "", ""
 	if cfg.DataDir != "" {
 		kioskStore = filepath.Join(cfg.DataDir, "kiosk_sessions.json")
 		phoneStore = filepath.Join(cfg.DataDir, "phones.json")
 		keyStore = filepath.Join(cfg.DataDir, "hub_key")
+		linkStore = filepath.Join(cfg.DataDir, "building.json")
 	}
 	homeName := cfg.HomeName
 	if homeName == "" {
@@ -128,6 +133,7 @@ func NewServer(cfg ServerConfig) *Server {
 		hubKey:      loadHubKey(keyStore),
 		sessions:    newSecSessions(),
 		secureOnly:  cfg.EncryptedOnly,
+		link:        newBuildingLink(linkStore),
 	}
 }
 
@@ -150,13 +156,15 @@ type StatePayload struct {
 	// Home is this home's name; Phones the phones paired with it (no tokens).
 	Home   string      `json:"home"`
 	Phones []PhoneInfo `json:"phones"`
+	// Building is the link to the building's alarm hub, with its warnings.
+	Building *BuildingLinkView `json:"building,omitempty"`
 }
 
 // BuildState produces the unified state payload shared by GET /api/state and
 // SSE state pushes.
 func (s *Server) BuildState() StatePayload {
 	st := s.home.State()
-	payload := StatePayload{State: st, Home: s.homeName, Phones: s.phones.list()}
+	payload := StatePayload{State: st, Home: s.homeName, Phones: s.phones.list(), Building: s.link.view()}
 	if s.mon != nil {
 		port := s.serialPort
 		if st.Sim {
@@ -175,6 +183,9 @@ func (s *Server) BuildState() StatePayload {
 }
 
 func (s *Server) Handler() http.Handler {
+	if s.bld != nil {
+		return s.buildingHandler()
+	}
 	mux := http.NewServeMux()
 
 	// Public minimal health endpoint (no secrets, no sensitive internals).
@@ -193,6 +204,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/s/hello", s.withJSONDeadline(s.secHello))
 	mux.HandleFunc("POST /api/s", s.withJSONDeadline(s.tunnel(mux)))
 	mux.HandleFunc("POST /api/s/stream", s.secStream)
+
+	// The building's alarm hub (buildinglink.go): linked from the Pi's screen
+	// with a code from the building's screen and the PIN.
+	mux.HandleFunc("POST /api/building/link", s.withJSONDeadline(s.onlyFromThePi(s.linkBuilding)))
+	mux.HandleFunc("POST /api/building/unlink", s.withJSONDeadline(s.onlyFromThePi(s.unlinkBuilding)))
 
 	// Monitoring endpoints (Bearer-authenticated; no loopback bypass).
 	mux.HandleFunc("GET /api/state", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +273,7 @@ func (s *Server) Handler() http.Handler {
 			return errors.New("simulator not enabled (start with -sim)")
 		}
 		arg := b.Tag
-		if r.PathValue("kind") == "gas" {
+		if k := r.PathValue("kind"); k == "gas" || k == "heat" {
 			arg = map[bool]string{true: "on", false: "off"}[b.On]
 		}
 		return s.sim.Inject(r.PathValue("kind"), arg)
@@ -395,6 +411,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	st := s.home.State()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":           "ok",
+		"mode":             "home",
 		"backend_ok":       true,
 		"serial_connected": st.Link.Connected,
 		"serial_online":    st.Link.Online,
@@ -478,10 +495,10 @@ func (s *Server) streamWith(w http.ResponseWriter, r *http.Request, frame func([
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	st := s.BuildState()
+	st, sim := s.streamState()
 	helloPayload := map[string]any{
 		"server_time": time.Now().UTC().Format(time.RFC3339),
-		"sim":         st.Sim,
+		"sim":         sim,
 	}
 	if s.webVersion != "" {
 		helloPayload["web"] = s.webVersion
@@ -519,6 +536,16 @@ func (s *Server) streamWith(w http.ResponseWriter, r *http.Request, frame func([
 		}
 		fl.Flush()
 	}
+}
+
+// streamState is what a live stream starts with: this home's state, or the
+// building's.
+func (s *Server) streamState() (any, bool) {
+	if s.bld != nil {
+		return s.buildingState(), false
+	}
+	st := s.BuildState()
+	return st, st.Sim
 }
 
 // mjpeg serves the live camera as multipart/x-mixed-replace with a hard cap on

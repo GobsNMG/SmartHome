@@ -466,7 +466,8 @@ func (s *Server) tunnel(routes http.Handler) http.HandlerFunc {
 		} else {
 			// The session already proved which phone this is: the route runs
 			// as that phone, as if its token had been checked.
-			inner := r.Clone(context.WithValue(r.Context(), phoneKey{}, name))
+			ctx := context.WithValue(context.WithValue(r.Context(), phoneKey{}, name), phoneIDKey{}, sess.phoneID)
+			inner := r.Clone(ctx)
 			inner.Method, inner.URL, inner.RequestURI = in.Method, in.url, in.url.RequestURI()
 			inner.Body = io.NopCloser(bytes.NewReader(in.Body))
 			inner.ContentLength = int64(len(in.Body))
@@ -505,6 +506,10 @@ func (s *Server) secStream(w http.ResponseWriter, r *http.Request) {
 	alive := func() bool { _, ok := s.phones.seen(sess.phoneID); return ok && s.sessions.alive(sess) }
 	s.streamWith(w, r.WithContext(context.WithValue(r.Context(), phoneKey{}, name)), frame, alive)
 }
+
+// phoneIDKey carries, inside the tunnel, the id of the phone (or apartment)
+// the session belongs to.
+type phoneIDKey struct{}
 
 func (s *Server) warnSecure(msg string) {
 	if s.phones.shouldWarn() {
