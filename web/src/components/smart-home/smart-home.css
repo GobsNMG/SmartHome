@@ -167,6 +167,28 @@
 
 /* ------------------------------------------------------------- devices */
 .sh-end-vacation { min-inline-size: 148px; }
+/* The Away view: rows like the residents', each with its icon and its button. */
+.sh-row-icon { flex: none; inline-size: 20px; block-size: 20px; }
+.sh-user[data-on] { border-color: color-mix(in srgb, var(--gd-teal) 55%, transparent); }
+.sh-user[data-on] .sh-row-icon { color: var(--gd-teal); }
+.sh-vacation-now { display: flex; align-items: center; gap: 12px; margin-block-end: 8px; padding: 12px; border: 1px solid color-mix(in srgb, var(--gd-teal) 55%, transparent); border-radius: var(--gd-radius-control); background: var(--gd-inner); }
+.sh-vacation-now[data-doing="heating"] { border-color: color-mix(in srgb, var(--gd-ochre) 55%, transparent); }
+.sh-vacation-now[data-doing="paused"] { border-color: color-mix(in srgb, var(--gd-coral) 55%, transparent); }
+.sh-vacation-now p { flex: 1; min-inline-size: 0; font-size: 13px; line-height: 1.35; }
+.sh-away-dialog { max-inline-size: min(calc(100% - 24px), 560px); }
+.sh-temps { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin-block: 8px; }
+.sh-temp { display: grid; gap: 4px; padding: 8px 12px; border: 1px solid var(--gd-line); border-radius: var(--gd-radius-control); background: var(--gd-inner); }
+.sh-temp > span { display: flex; align-items: center; justify-content: space-between; min-block-size: 32px; font-size: 13px; font-weight: 600; }
+.sh-temp-toggle { min-inline-size: 56px; min-block-size: 32px; padding: 0 12px; border: 1px solid var(--gd-line); border-radius: 999px; background: transparent; color: var(--gd-muted); font-size: 12px; font-weight: 600; }
+.sh-temp-toggle[aria-pressed="true"] { border-color: var(--gd-primary); background: var(--gd-primary); color: var(--gd-primary-ink); }
+.sh-away-dialog .sh-temp .sh-setpoint { margin: 0; }
+.sh-away-dialog p { color: var(--gd-muted); font-size: 13px; line-height: 1.4; }
+.sh-away-dialog h3 { margin-block: 8px; font-size: 14px; font-weight: 600; }
+.sh-away-dialog .sh-setpoint { margin-block: 8px; }
+.sh-away-dialog .sh-target { font-size: 24px; }
+.sh-arrival { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 24px; }
+.sh-arrival:has(> :nth-child(2)) .sh-target { font-size: 16px; }
+.sh-choice { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .sh-vacation { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.35; white-space: normal; }
 .sh-vacation b { color: var(--gd-ink); font-weight: 600; }
 .sh-power { display: inline-flex; align-items: baseline; gap: 6px; color: var(--gd-muted); font-size: 12px; }
@@ -491,6 +513,9 @@
   .sh-user .sh-avatar { display: none; }
   .sh-who strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .sh-user > button { flex: none; inline-size: 40px; min-block-size: 40px; padding: 0; }
+  .sh-away .sh-user > button:last-child { inline-size: 68px; }
+  .sh-away .sh-who small { display: -webkit-box; white-space: normal; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.25; }
+  .sh-vacation-now { min-block-size: 64px; padding-block: 8px; }
 
   .sh-log .sh-msg > div { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 }

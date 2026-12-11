@@ -2,11 +2,12 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import { useGSAP } from "@gsap/react";
 import { gsap } from "gsap";
 import {
-  ArrowUpRight, Bell, Building2, Cctv, Flame, House, Lightbulb, LogOut, Moon, Power, ScrollText, Shield, Siren, Sun, ThermometerSun, Users, Zap,
+  ArrowUpRight, Bell, Building2, Cctv, Flame, House, Lightbulb, LogOut, Luggage, Moon, Power, ScrollText, Shield, Siren, Sun, ThermometerSun, Users, Zap,
 } from "lucide-react";
 
 import { Dialog, GlassDock, studioPhoto, useNavigationReducedMotion, type DockItem } from "@/components/ui/glassy-dashboard";
 import { ActionsProvider, useActions } from "@/components/smart-home/actions";
+import { AwayView } from "@/components/smart-home/away-view";
 import { BuildingWarning } from "@/components/smart-home/building-link";
 import { BuildingView } from "@/components/smart-home/building-view";
 import { CameraView } from "@/components/smart-home/camera-view";
@@ -37,6 +38,7 @@ const VIEWS = [
   { id: "home", label: "Home", short: "Home", icon: House },
   { id: "security", label: "Security", short: "Security", icon: Shield },
   { id: "devices", label: "Devices", short: "Devices", icon: Lightbulb },
+  { id: "away", label: "Away", short: "Away", icon: Luggage },
   { id: "energy", label: "Energy", short: "Energy", icon: Zap },
   { id: "camera", label: "Camera", short: "Camera", icon: Cctv },
   { id: "users", label: "Users", short: "Users", icon: Users },
@@ -522,6 +524,7 @@ function View({ view, s, events, online, openLog }: {
     case "home": return <HomeView s={s} events={events} online={online} openLog={openLog} />;
     case "security": return <SecurityView s={s} />;
     case "devices": return <DevicesView s={s} />;
+    case "away": return <AwayView s={s} />;
     case "energy": return (
       <Suspense fallback={<ViewHead title="Energy" description="Loading…" />}><EnergyView s={s} /></Suspense>
     );

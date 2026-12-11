@@ -57,6 +57,17 @@ export interface Appliance {
   inhibit?: string;
 }
 
+export interface Scene {
+  id: string;
+  name: string;
+  icon: string;
+  lead_min: number;
+  actions: { id: string; on: boolean; level?: number; target?: number; mode?: string }[];
+  planned: { arrive_at: string; start_at: string } | null;
+}
+
+export interface VacationMode { id: string; name: string; icon: string; min_temp: number | null; max_temp: number | null; arm: boolean }
+
 export interface User { id: string; name: string; tag: string; enabled: boolean; last_seen?: string | null }
 
 export interface HubState {
@@ -130,7 +141,12 @@ export interface HubState {
   /** The link to the building's alarm hub, and its warning (internal/api/buildinglink.go). */
   building?: BuildingLink;
   /** The mode that keeps the house while the family is away (internal/hub/vacation.go). */
-  vacation?: { active: { name: string; msg: string } | null } | null;
+  vacation?: {
+    modes: VacationMode[];
+    active: { mode: string; name: string; msg: string; doing: "heating" | "cooling" | "ventilating" | "holding" | "paused" } | null;
+  } | null;
+  /** The family's buttons that prepare the house (internal/hub/presets.go). */
+  scenes?: Scene[] | null;
 }
 
 /** An alarm in another apartment, as the building tells it: the floor, never the apartment. */

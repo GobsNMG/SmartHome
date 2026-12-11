@@ -3,6 +3,7 @@ import { AirVent, Fan, Heater, Lightbulb, Minus, Plus, Power, type LucideIcon } 
 
 import { api, applianceState, type Appliance, type HubState } from "@/lib/hub";
 import { useActions } from "./actions";
+import { EndVacation } from "./away-view";
 import { ViewHead } from "./parts";
 
 const ICONS: Record<Appliance["kind"], LucideIcon> = { light: Lightbulb, ac: AirVent, heater: Heater, fan: Fan };
@@ -24,23 +25,6 @@ export function DevicesView({ s }: { s: HubState }) {
         {s.appliances.map((x) => <Device key={x.id} x={x} />)}
       </div>
     </>
-  );
-}
-
-/** For somebody who comes home without a phone. One tap alone could be an accident. */
-function EndVacation() {
-  const { run } = useActions();
-  const [sure, setSure] = useState(false);
-  useEffect(() => {
-    if (!sure) return;
-    const timer = setTimeout(() => setSure(false), 4000);
-    return () => clearTimeout(timer);
-  }, [sure]);
-  return (
-    <button type="button" className="gd-secondary sh-end-vacation"
-      onClick={() => (sure ? run(() => api("/api/vacation/end"), "Vacation ended") : setSure(true))}>
-      {sure ? "Tap again to end" : "End vacation"}
-    </button>
   );
 }
 
