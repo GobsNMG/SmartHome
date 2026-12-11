@@ -103,6 +103,8 @@ export interface HubState {
     intruder: { at: string; reason: string; snapshot?: string } | null;
     gas_emergency: boolean;
     heat_alarm: boolean;
+    /** The hub has an admin PIN to check. */
+    pin_set?: boolean;
   };
   appliances: Appliance[];
   power_w: number;
@@ -127,6 +129,8 @@ export interface HubState {
   phones?: Phone[];
   /** The link to the building's alarm hub, and its warning (internal/api/buildinglink.go). */
   building?: BuildingLink;
+  /** The mode that keeps the house while the family is away (internal/hub/vacation.go). */
+  vacation?: { active: { name: string; msg: string } | null } | null;
 }
 
 /** An alarm in another apartment, as the building tells it: the floor, never the apartment. */
@@ -392,6 +396,115 @@ export async function api<T = { ok: boolean }>(path: string, body: object = {}):
   } finally {
     cleanup();
   }
+}
+
+// ------------------------------------------------------------------ energy
+
+export type EnergyRange = "today" | "7d" | "30d";
+
+/** An amount of electricity and what it is worth. */
+export interface Amount { kwh: number; ron: number }
+
+export interface EnergyTotals {
+  produced: Amount;
+  used: Amount;
+  /** Produced less used: negative came from the grid. */
+  balance: Amount;
+  price: number;
+}
+
+/** GET /api/energy (internal/energy/energy.go Report). */
+export interface EnergyReport {
+  range: EnergyRange;
+  at: string;
+  now: { solar_w: number; house_w: number; price: number };
+  /** Hours of today, or full days up to yesterday. Hours to come have only a price. */
+  points: { t: string; produced?: Amount; used?: Amount; price: number; partial?: boolean }[];
+  total: EnergyTotals;
+  previous: EnergyTotals;
+  price_source: "market" | "simulated" | "mixed";
+  rate_date?: string;
+  panels_kwp: number;
+  simulated: boolean;
+}
+
+/**
+ * GET of a report, asked again every so often (every(report) ms, null before
+ * the first one) and when path or again changes. The last report stays while
+ * the next one loads.
+ */
+function useReport<T>(path: string, every: (last: T | null) => number, again?: unknown) {
+  const { credential, onUnauthorized } = useAuthSession();
+  const [report, setReport] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const latest = useRef({ onUnauthorized, every });
+  useEffect(() => { latest.current = { onUnauthorized, every }; });
+
+  useEffect(() => {
+    const stop = new AbortController();
+    let timer = 0;
+    let last: T | null = null;
+    const load = async () => {
+      const { signal, cleanup } = withTimeout(stop.signal, DEFAULT_TIMEOUT_MS);
+      try {
+        const r = await fetch(path, { headers: authHeaders(credential), cache: "no-store", signal });
+        const text = await r.text();
+        if (!r.ok) {
+          const err = parseApiError(r.status, r.statusText, text);
+          if (r.status === 401) latest.current.onUnauthorized(err.message);
+          throw new ApiError(r.status, err.code, err.message);
+        }
+        if (stop.signal.aborted) return;
+        last = JSON.parse(text) as T;
+        setReport(last);
+        setError(null);
+      } catch (e) {
+        if (!stop.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        cleanup();
+        if (!stop.signal.aborted) timer = window.setTimeout(load, latest.current.every(last));
+      }
+    };
+    void load();
+    return () => {
+      stop.abort();
+      window.clearTimeout(timer);
+    };
+  }, [credential, path, again]);
+
+  return { report, error };
+}
+
+/**
+ * The energy report of a range, asked again every 15 s and when watts (the
+ * appliances' draw) changes. The last report stays while the next one loads:
+ * compare report.range with range.
+ */
+export function useEnergy(range: EnergyRange, watts: number) {
+  return useReport<EnergyReport>(`/api/energy?range=${range}`, () => 15_000, watts);
+}
+
+// ----------------------------------------------------------------- weather
+
+/** GET /api/weather (internal/weather Report). No now = no forecast. */
+export interface WeatherReport {
+  place: string;
+  now?: WeatherHour;
+  today?: { min: number; max: number };
+}
+
+export interface WeatherHour {
+  t: string;
+  temp: number;
+  code: number;
+  day: boolean;
+  humidity: number;
+  wind: number;
+}
+
+/** The forecast: the hub downloads it when first asked, so it comes a moment later. */
+export function useWeather() {
+  return useReport<WeatherReport>("/api/weather", (last) => (last?.now ? 60_000 : 5_000)).report;
 }
 
 export const snapshotURL = (name: string) => `/api/snapshots/${encodeURIComponent(name)}`;
@@ -763,28 +876,12 @@ export function modeView(s: HubState) {
  */
 export const beat = (frames: number) => Math.floor(frames / 4);
 
-/** The three statuses of the top bar: Arduino link, signatures, mode. */
-export function statusChips(s: HubState | null, connected: boolean): { key: string; text: string; tone: Tone; tick?: number }[] {
-  if (!s || !connected) return [{ key: "link", text: connected ? "Connecting…" : "Hub offline", tone: connected ? "ink" : "coral" }];
-  const l = s.link;
-  const link: { text: string; tone: Tone; tick?: number } = l.online
-    ? { text: `Arduino online · frame ${l.seq}`, tone: "teal", tick: beat(l.seq) }
-    : l.connected ? { text: "Arduino: no valid data", tone: "ochre" } : { text: "Arduino disconnected", tone: "coral" };
-  const rejected = l.stats.bad_sig + l.stats.replays;
-  const sec = s.security;
-  return [
-    { key: "link", ...link },
-    {
-      key: "sig",
-      text: l.sig_mode === "none" ? "Frames not signed" : `${l.sig_mode.toUpperCase()} signed · ${rejected} rejected`,
-      tone: l.sig_mode === "none" || rejected ? "ochre" : "teal",
-    },
-    {
-      key: "mode",
-      text: sec.mode === "AWAY" ? (sec.armed ? "Armed" : `Arming · ${sec.arm_in_s}s`) : "At home",
-      tone: sec.mode === "AWAY" ? (sec.armed ? "teal" : "ochre") : "ink",
-    },
-  ];
+/** What is wrong between the page, the hub and the Arduino; null while all is well. */
+export function linkTrouble(s: HubState | null, connected: boolean): { text: string; tone: Tone } | null {
+  if (!connected) return { text: "Hub offline, the figures are old", tone: "coral" };
+  if (!s) return { text: "Connecting…", tone: "ink" };
+  if (s.link.online) return null;
+  return s.link.connected ? { text: "Arduino: no valid data", tone: "ochre" } : { text: "Arduino disconnected", tone: "coral" };
 }
 
 export function homeSummary(s: HubState) {
@@ -795,6 +892,7 @@ export function homeSummary(s: HubState) {
     !s.door.known ? "Door state unknown" : d.lockdown ? "Lockdown on" : d.open ? "Door unlocked" : "Door locked",
     m.away ? (s.security.armed ? "Armed" : `Arming · ${s.security.arm_in_s}s`) : "At home",
   ];
+  if (s.vacation?.active) parts.push(`Vacation (${s.vacation.active.name})`);
   if (s.sensors?.t != null) parts.push(`${s.sensors.t.toFixed(1)}°C inside`);
   return parts.join(" · ");
 }

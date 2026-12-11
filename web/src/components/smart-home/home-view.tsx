@@ -1,11 +1,13 @@
-import { KeyRound, Lock, LockOpen, ShieldCheck } from "lucide-react";
+import { ChevronRight, KeyRound, Lock, LockOpen, ShieldCheck } from "lucide-react";
 
 import { Panel } from "@/components/ui/glassy-dashboard";
-import { aiView, api, doorView, homeSummary, modeView, useNow, type HubEvent, type HubState } from "@/lib/hub";
+import { aiView, api, doorView, fmtTime, homeSummary, levelTone, modeView, useNow, type HubEvent, type HubState } from "@/lib/hub";
+import { useKiosk } from "@/lib/kiosk";
 import { useActions } from "./actions";
-import { Big, EventTable, Tile, ViewHead } from "./parts";
+import { Big, EventTable, Status, Tile, ViewHead } from "./parts";
 
-export function HomeView({ s, events, online }: { s: HubState; events: HubEvent[]; online: boolean }) {
+export function HomeView({ s, events, online, openLog }: { s: HubState; events: HubEvent[]; online: boolean; openLog: () => void }) {
+  const kiosk = useKiosk();
   const { run, askPIN } = useActions();
   const now = useNow(1000);
   const door = doorView(s, now.getTime());
@@ -51,9 +53,22 @@ export function HomeView({ s, events, online }: { s: HubState; events: HubEvent[
 
         <Sensors s={s} />
 
-        <Panel title="Recent activity" subtitle="Door, access and security events" className="sh-recent">
-          <EventTable events={recent} empty="Nothing has happened yet" />
-        </Panel>
+        {kiosk ? (
+          <button type="button" className="gd-panel sh-recent sh-last" aria-label="Open the activity log" onClick={openLog} data-gd-enter>
+            {recent[0] ? (
+              <>
+                <time>{fmtTime(recent[0].time)}</time>
+                <Status tone={levelTone(recent[0].level)}>{recent[0].kind}</Status>
+                <span>{recent[0].msg}</span>
+              </>
+            ) : <span>Nothing has happened yet</span>}
+            <ChevronRight aria-hidden="true" />
+          </button>
+        ) : (
+          <Panel title="Recent activity" subtitle="Door, access and security events" className="sh-recent">
+            <EventTable events={recent} empty="Nothing has happened yet" />
+          </Panel>
+        )}
       </div>
     </>
   );

@@ -3,6 +3,7 @@ import { Building2, Delete, Flame, Link2, Siren, Unlink, Wind } from "lucide-rea
 
 import { Dialog, Panel } from "@/components/ui/glassy-dashboard";
 import { ON_PI, api, floorName, fmtTime, type BuildingLink } from "@/lib/hub";
+import { useKiosk } from "@/lib/kiosk";
 import { useSiren } from "@/lib/siren";
 import { useActions } from "./actions";
 import { Big } from "./parts";
@@ -15,6 +16,7 @@ import { Big } from "./parts";
 export function BuildingPanel({ link }: { link: BuildingLink | undefined }) {
   const { run, askPIN } = useActions();
   const [linking, setLinking] = useState(false);
+  const kiosk = useKiosk();
   if (!link) return null;
 
   const unlink = async () => {
@@ -26,12 +28,13 @@ export function BuildingPanel({ link }: { link: BuildingLink | undefined }) {
     : link.removed ? "Removed by the building"
     : link.online ? `${link.name} · ${link.building}` : "Building not answering";
   const detail = !link.linked
-    ? "A fire or a gas leak here warns the neighbours, and theirs warn you. The building learns the alarm and the floor, nothing else."
+    ? "A fire or a gas leak here warns the neighbours, and theirs warn you." + (kiosk ? "" : " The building learns the alarm and the floor, nothing else.")
     : link.removed || !link.online ? (link.error ?? "Trying again")
+    : kiosk ? `${floorName(link.floor)} · reports fire and gas`
     : `${floorName(link.floor)} · reports fire and gas every 30 s · ${link.url?.replace(/^https?:\/\//, "")}`;
 
   return (
-    <Panel title="Building" subtitle="Alarms shared with the neighbours" className="sh-span" tone={link.removed ? "coral" : undefined}>
+    <Panel title="Building" subtitle="Alarms shared with the neighbours" className="sh-span sh-building" tone={link.removed ? "coral" : undefined}>
       <Big tone={tone}>{status}</Big>
       <p className="sh-sub">{detail}</p>
       {ON_PI ? (

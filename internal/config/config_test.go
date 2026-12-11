@@ -144,6 +144,42 @@ func TestEncryptedOnly(t *testing.T) {
 	}
 }
 
+func TestDownloadsCanBeTurnedOff(t *testing.T) {
+	for name, get := range map[string]func(Config) bool{
+		"SMARTHOME_ENERGY_PRICES": func(c Config) bool { return c.EnergyPrices },
+		"SMARTHOME_WEATHER":       func(c Config) bool { return c.Weather },
+	} {
+		base := map[string]string{"SMARTHOME_API_TOKEN": testAPIToken}
+		if cfg, err := Load([]string{"-sim"}, envMap(base)); err != nil || !get(cfg) {
+			t.Fatalf("%s, default: %v %v", name, get(cfg), err)
+		}
+		base[name] = "false"
+		if cfg, err := Load([]string{"-sim"}, envMap(base)); err != nil || get(cfg) {
+			t.Fatalf("%s from the env: %v %v", name, get(cfg), err)
+		}
+		base[name] = "nu"
+		if _, err := Load([]string{"-sim"}, envMap(base)); err == nil {
+			t.Fatalf("%s: a value that is not true or false was accepted", name)
+		}
+	}
+}
+
+func TestAlarmLED(t *testing.T) {
+	env := func(gpio string) func(string) string {
+		return envMap(map[string]string{"SMARTHOME_API_TOKEN": testAPIToken, "SMARTHOME_ALARM_LED_GPIO": gpio})
+	}
+	for gpio, want := range map[string]int{"": 0, "0": 0, "17": 17} {
+		if cfg, err := Load([]string{"-sim"}, env(gpio)); err != nil || cfg.AlarmLED != want {
+			t.Fatalf("%q: %d %v", gpio, cfg.AlarmLED, err)
+		}
+	}
+	for _, gpio := range []string{"1", "28", "-1", "GPIO17"} {
+		if _, err := Load([]string{"-sim"}, env(gpio)); err == nil {
+			t.Fatalf("%q was accepted", gpio)
+		}
+	}
+}
+
 func TestKioskBootstrapSettings(t *testing.T) {
 	env := envMap(map[string]string{"SMARTHOME_API_TOKEN": testAPIToken})
 	cfg, err := Load([]string{"-sim", "-kiosk-bootstrap", "/run/smarthome/kiosk.bootstrap", "-kiosk-group", "smarthome-kiosk"}, env)

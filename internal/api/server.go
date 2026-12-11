@@ -20,10 +20,12 @@ import (
 	"time"
 
 	"smarthome/internal/camera"
+	"smarthome/internal/energy"
 	"smarthome/internal/events"
 	"smarthome/internal/hub"
 	"smarthome/internal/monitor"
 	"smarthome/internal/serial"
+	"smarthome/internal/weather"
 )
 
 const (
@@ -45,6 +47,8 @@ type ServerConfig struct {
 	Cam         *camera.Camera
 	Sim         *serial.SimArduino
 	Monitor     *monitor.Collector
+	Energy      *energy.Energy   // nil = no energy reports
+	Weather     *weather.Weather // nil = no forecast
 	SerialPort  string
 	SnapDir     string
 	BearerToken string
@@ -73,6 +77,8 @@ type Server struct {
 	cam         *camera.Camera
 	sim         *serial.SimArduino
 	mon         *monitor.Collector
+	energy      *energy.Energy
+	weather     *weather.Weather
 	serialPort  string
 	snapDir     string
 	bearerToken string
@@ -120,6 +126,8 @@ func NewServer(cfg ServerConfig) *Server {
 		cam:         cfg.Cam,
 		sim:         cfg.Sim,
 		mon:         cfg.Monitor,
+		energy:      cfg.Energy,
+		weather:     cfg.Weather,
 		serialPort:  cfg.SerialPort,
 		snapDir:     filepath.Clean(cfg.SnapDir),
 		bearerToken: cfg.BearerToken,
@@ -218,6 +226,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/events", s.withJSONDeadline(s.listEvents(false)))
 	mux.HandleFunc("GET /api/alerts", s.withJSONDeadline(s.listEvents(true)))
 
+	// Solar panels, consumption and the hourly price (internal/energy).
+	mux.HandleFunc("GET /api/energy", s.withJSONDeadline(s.energyReport))
+	// The forecast of the top bar (internal/weather).
+	mux.HandleFunc("GET /api/weather", s.withJSONDeadline(s.weatherReport))
+
 	// Camera & snapshot endpoints (Bearer-authenticated; no ?token= in URL).
 	mux.HandleFunc("GET /api/camera.mjpg", s.mjpeg)
 	mux.HandleFunc("GET /api/camera.jpg", s.withJSONDeadline(s.cameraJPEG))
@@ -234,6 +247,10 @@ func (s *Server) Handler() http.Handler {
 	// hub has checked the PIN: the hub never signals another program.
 	mux.HandleFunc("POST /api/kiosk/close", s.withJSONDeadline(s.onlyFromThePi(s.act(func(r *http.Request, b body) error {
 		return s.home.CloseKiosk(b.PIN, who(r))
+	}))))
+	// The dashboard on the Pi's screen locks its own touch; the hub checks the PIN that unlocks it.
+	mux.HandleFunc("POST /api/kiosk/unlock", s.withJSONDeadline(s.onlyFromThePi(s.act(func(r *http.Request, b body) error {
+		return s.home.UnlockKiosk(b.PIN, who(r))
 	}))))
 	mux.HandleFunc("POST /api/security/ack", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { s.home.Acknowledge(who(r)); return nil })))
 	mux.HandleFunc("POST /api/security/test", s.withJSONDeadline(func(w http.ResponseWriter, r *http.Request) {
@@ -260,6 +277,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
+
+	// The family's buttons and vacation modes (presets.go).
+	s.presetRoutes(mux)
 
 	mux.HandleFunc("POST /api/users/enroll", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.StartEnroll(b.Name, b.PIN) })))
 	mux.HandleFunc("POST /api/users/enroll/cancel", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { s.home.CancelEnroll(); return nil })))
@@ -428,6 +448,33 @@ func (s *Server) listEvents(alerts bool) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, s.events.Query(since, limit, r.URL.Query().Get("kind"), alerts))
 	}
+}
+
+// energyReport answers GET /api/energy?range=today|7d|30d.
+func (s *Server) energyReport(w http.ResponseWriter, r *http.Request) {
+	if s.energy == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "energy reports are off")
+		return
+	}
+	period := r.URL.Query().Get("range")
+	if period == "" {
+		period = energy.Today
+	}
+	report, err := s.energy.Report(period, time.Now())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+// weatherReport answers GET /api/weather; without "now" there is no forecast.
+func (s *Server) weatherReport(w http.ResponseWriter, r *http.Request) {
+	var report weather.Report
+	if s.weather != nil {
+		report = s.weather.Report(time.Now())
+	}
+	writeJSON(w, http.StatusOK, report)
 }
 
 func (s *Server) cameraJPEG(w http.ResponseWriter, r *http.Request) {

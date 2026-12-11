@@ -1,6 +1,6 @@
 # Instalarea pe Raspberry Pi
 
-Hub-ul rulează ca serviciul `smarthome-hub.service`, sub utilizatorul de sistem `smarthome`. Acesta nu se poate autentifica și are acces doar la portul serial (`dialout`), la cameră (`video`) și la secretul kiosk-ului (`smarthome-kiosk`). Planul vine din [SECURITY_AUDIT.md](../docs/SECURITY_AUDIT.md) §3 și §5.
+Hub-ul rulează ca serviciul `smarthome-hub.service`, sub utilizatorul de sistem `smarthome`. Acesta nu se poate autentifica și are acces doar la portul serial (`dialout`), la cameră (`video`), la secretul kiosk-ului (`smarthome-kiosk`) și la pinii Pi-ului (`gpio`). Planul vine din [SECURITY_AUDIT.md](../docs/SECURITY_AUDIT.md) §3 și §5.
 
 | Ce | Unde | Drepturi |
 |---|---|---|
@@ -66,6 +66,14 @@ Modelul YOLOX nano se instalează cu `--model`. Apoi pune `SMARTHOME_PERSON_MODE
 ```bash
 sudo scripts/install.sh --model /cale/catre/yolox_nano.onnx
 ```
+
+## Ledurile de avarie (opțional)
+
+Cu `SMARTHOME_ALARM_LED_GPIO=17` în `/etc/smarthome/smarthome.env`, ledurile legate la Pi clipesc cât timp e gaz, foc, intrus sau alarmă în bloc.
+
+- Plusul merge la pinul fizic 11 (GPIO17), minusul la pinul 9 (GND).
+- Ledurile se leagă în paralel, fiecare cu rezistența lui de cel puțin 330 Ω. În serie nu se aprind la 3,3 V.
+- **Acknowledge** ascunde avertizarea de pe ecran, dar ledurile clipesc până trece avaria. La intrus: dezarmează, apoi oprește lockdown-ul.
 
 ## Telefoanele (cod QR)
 

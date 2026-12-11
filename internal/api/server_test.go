@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"smarthome/internal/camera"
+	"smarthome/internal/energy"
 	"smarthome/internal/events"
 	"smarthome/internal/hub"
 	"smarthome/internal/monitor"
@@ -102,6 +103,7 @@ func newFixture(t *testing.T, withSim bool, maxSSE, maxMJPEG int) *apiFixture {
 		Cam:         cam,
 		Sim:         simA,
 		Monitor:     mon,
+		Energy:      energy.Open(energy.Config{Appliances: func() float64 { return 100 }}),
 		SerialPort:  "auto",
 		SnapDir:     snapDir,
 		BearerToken: testBearerToken,
@@ -132,6 +134,60 @@ func authReq(method, url string, body []byte) *http.Request {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return req
+}
+
+func TestWeatherNeedsTheToken(t *testing.T) {
+	f := newFixture(t, false, 10, 4)
+	for want, get := range map[int]func() (*http.Response, error){
+		http.StatusOK: func() (*http.Response, error) {
+			return http.DefaultClient.Do(authReq(http.MethodGet, f.srv.URL+"/api/weather", nil))
+		},
+		http.StatusUnauthorized: func() (*http.Response, error) { return http.Get(f.srv.URL + "/api/weather") },
+	} {
+		res, err := get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("status %d, want %d", res.StatusCode, want)
+		}
+	}
+}
+
+func TestEnergyReport(t *testing.T) {
+	f := newFixture(t, false, 10, 4)
+	for query, want := range map[string]int{"": 24, "?range=today": 24, "?range=7d": 7, "?range=30d": 30} {
+		res, err := http.DefaultClient.Do(authReq(http.MethodGet, f.srv.URL+"/api/energy"+query, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r energy.Report
+		err = json.NewDecoder(res.Body).Decode(&r)
+		res.Body.Close()
+		if err != nil || res.StatusCode != http.StatusOK || r.Now.HouseW <= 100 || r.Now.Price <= 0 {
+			t.Errorf("%q: %d %v %+v", query, res.StatusCode, err, r.Now)
+		}
+		// Two days a year have 23 or 25 hours.
+		if n := len(r.Points); n != want && !(want == 24 && n >= 23 && n <= 25) {
+			t.Errorf("%q: %d points, want %d", query, n, want)
+		}
+	}
+	res, err := http.DefaultClient.Do(authReq(http.MethodGet, f.srv.URL+"/api/energy?range=year", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Errorf("an unknown range: %d, want 400", res.StatusCode)
+	}
+	if res, err = http.Get(f.srv.URL + "/api/energy"); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("without a token: %d, want 401", res.StatusCode)
+	}
 }
 
 func TestHealthPublicAndNoLoopbackBypassOrQueryToken(t *testing.T) {

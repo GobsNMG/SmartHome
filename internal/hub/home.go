@@ -93,6 +93,12 @@ type Home struct {
 	banner        *Banner
 	pinFails      int
 	pinBlockUntil time.Time
+
+	// What the family set up (presets.go) and the vacation that runs (vacation.go)
+	presets   *Presets                     // nil = off
+	outside   func(now time.Time) *float64 // the temperature outside
+	vacation  VacationNow
+	presetsAt time.Time // last time the plans and the vacation were looked at
 }
 
 type HomeConfig struct {
@@ -720,6 +726,10 @@ func (h *Home) Tick(now time.Time) {
 	if h.mode == "AWAY" {
 		changed = true
 	}
+	if now.Sub(h.presetsAt) >= time.Second {
+		h.presetsAt = now
+		changed = h.tendPresets(now) || changed
+	}
 	h.evaluateIntrusion(now)
 	if changed {
 		h.notify()
@@ -770,6 +780,7 @@ func (h *Home) setMode(mode, by string) {
 		return
 	}
 	h.mode = mode
+	h.vacationArmed(mode == "AWAY")
 	h.personAt, h.personFrame, h.personBoxes, h.aiEmpty = time.Time{}, nil, nil, 0
 	if mode == "AWAY" {
 		h.armed, h.armAt = false, time.Now().Add(h.cfg.ExitDelay)
@@ -891,6 +902,17 @@ func (h *Home) CloseKiosk(pin, by string) error {
 	})
 }
 
+// UnlockKiosk gives the locked touch back on the Pi's screen (the door stays as it is).
+func (h *Home) UnlockKiosk(pin, by string) error {
+	return h.do(func() error {
+		if err := h.checkPINLocked(pin); err != nil {
+			return err
+		}
+		h.events.Add(events.LevelInfo, "security", "Touch on the Pi's screen was unlocked with the PIN by "+by, nil)
+		return nil
+	})
+}
+
 func (h *Home) SetLockdown(on bool, pin, by string) error {
 	return h.do(func() error {
 		if on {
@@ -969,6 +991,9 @@ func (h *Home) SetUserEnabled(id string, on bool, pin string) error {
 
 func (h *Home) SetAppliance(id string, p AppliancePatch, by string) error {
 	return h.do(func() error {
+		if kind, name := h.appl.Kind(id); h.onVacation() && kind != "" && kind != "light" {
+			return fmt.Errorf("%s is kept by the vacation mode — end the vacation first", name)
+		}
 		msg, err := h.appl.Apply(id, p)
 		if err == nil {
 			h.events.Add(events.LevelInfo, "appliance", msg+" ("+by+")", nil)
@@ -1025,6 +1050,9 @@ type State struct {
 	Camera     camera.CameraStatus `json:"camera"`
 	AI         camera.AIStatus     `json:"ai"`
 	Sim        bool                `json:"sim"`
+	// null on a hub without them
+	Scenes   []Scene       `json:"scenes"`
+	Vacation *VacationView `json:"vacation"`
 }
 
 type LinkView struct {
@@ -1071,6 +1099,7 @@ type SecurityView struct {
 	PersonAgoMs  int64      `json:"person_ago_ms"`
 	GasEmergency bool       `json:"gas_emergency"`
 	HeatAlarm    bool       `json:"heat_alarm"`
+	PINSet       bool       `json:"pin_set"` // without one the touch on the Pi's screen never locks
 }
 
 func ago(now, t time.Time) int64 {
@@ -1142,6 +1171,7 @@ func (h *Home) State() State {
 		PersonAgoMs:  ago(now, h.personAt),
 		GasEmergency: h.gasEmergency,
 		HeatAlarm:    h.heatAlarm,
+		PINSet:       h.cfg.PINConfigured,
 	}
 	if h.mode == "AWAY" && !h.armed {
 		s.Security.ArmInS = int(time.Until(h.armAt).Seconds()) + 1
@@ -1155,5 +1185,12 @@ func (h *Home) State() State {
 	s.Banner = h.banner
 	s.Camera = h.cam.Status()
 	s.AI = h.aiStatus()
+	if p := h.presets; p != nil {
+		s.Scenes, s.Vacation = p.Scenes, &VacationView{Modes: p.Modes}
+		if p.Vacation != nil {
+			active := h.vacation
+			s.Vacation.Active = &active
+		}
+	}
 	return s
 }

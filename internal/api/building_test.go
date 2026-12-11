@@ -153,12 +153,19 @@ func TestApartmentsWarnEachOtherThroughTheBuilding(t *testing.T) {
 		t.Fatalf("Ap. 2 sees its link as %+v", v)
 	}
 
+	if ap2.srv.Emergency() || ap5.srv.Emergency() {
+		t.Fatal("an emergency before any alarm")
+	}
+
 	// A fire on floor 2: the building knows where, the neighbours only the floor.
 	_ = ap5.f.sim.Inject("heat", "on")
 	waitFor(t, "Ap. 2 warned of a fire on floor 2", func() bool {
 		v := ap2.srv.BuildState().Building
 		return len(v.Alarms) == 1 && v.Alarms[0].Kind == "fire" && v.Alarms[0].Floor == 2
 	})
+	if !ap2.srv.Emergency() || !ap5.srv.Emergency() {
+		t.Fatal("no emergency in the house on fire or at its neighbour")
+	}
 	st := b.state(t)
 	if st.Apartments[1].Name != "Ap. 5" || st.Apartments[1].Fire == nil || !st.Unacked {
 		t.Fatalf("the building's screen: %+v", st)
@@ -188,6 +195,9 @@ func TestApartmentsWarnEachOtherThroughTheBuilding(t *testing.T) {
 		t.Fatalf("remove: %d %s", rec.Code, rec.Body)
 	}
 	waitFor(t, "Ap. 2 told it was removed", func() bool { v := ap2.srv.BuildState().Building; return v.Removed && !v.Online })
+	if ap2.srv.Emergency() {
+		t.Fatal("the emergency outlived the link")
+	}
 }
 
 func TestBuildingAnswersTheNetworkOnlyOverTheEncryptedChannel(t *testing.T) {

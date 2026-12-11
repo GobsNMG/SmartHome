@@ -25,7 +25,7 @@ type Event struct {
 	ID       int64          `json:"id"`
 	Time     time.Time      `json:"time"`
 	Level    string         `json:"level"`
-	Kind     string         `json:"kind"` // door, access, security, gas, fire, sensor, link, appliance, user, system
+	Kind     string         `json:"kind"` // door, access, security, gas, fire, sensor, link, appliance, scene, vacation, user, system
 	Msg      string         `json:"msg"`
 	Data     map[string]any `json:"data,omitempty"`
 	Snapshot string         `json:"snapshot,omitempty"` // camera snapshot file name

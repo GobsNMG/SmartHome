@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useGSAP } from "@gsap/react";
 import { gsap } from "gsap";
 import {
-  ArrowUpRight, Bell, Building2, Cctv, Flame, House, Lightbulb, LogOut, Moon, Power, ScrollText, Shield, Siren, Sun, ThermometerSun, Users,
+  ArrowUpRight, Bell, Building2, Cctv, Flame, House, Lightbulb, LogOut, Moon, Power, ScrollText, Shield, Siren, Sun, ThermometerSun, Users, Zap,
 } from "lucide-react";
 
 import { Dialog, GlassDock, studioPhoto, useNavigationReducedMotion, type DockItem } from "@/components/ui/glassy-dashboard";
@@ -14,23 +14,30 @@ import { ConnectView } from "@/components/smart-home/connect-view";
 import { DevicesView } from "@/components/smart-home/devices-view";
 import { HomeView } from "@/components/smart-home/home-view";
 import { LogView } from "@/components/smart-home/log-view";
-import { AuthImg, Status, ViewHead } from "@/components/smart-home/parts";
+import { AuthImg, Pager, Status, ViewHead } from "@/components/smart-home/parts";
 import { SecurityView } from "@/components/smart-home/security-view";
+import { LockButton, useTouchLock } from "@/components/smart-home/touch-lock";
 import { UsersView } from "@/components/smart-home/users-view";
+import { WeatherStrip } from "@/components/smart-home/weather-strip";
 import "@/components/smart-home/smart-home.css";
 import { useDragScroll } from "@/lib/drag-scroll";
 import {
-  AuthProvider, KIOSK_SESSION, ON_PI, api, fetchHealth, fmtClock, fmtTime, hasKioskSession, openKioskSession, setActiveCredential,
-  signInWithPIN, snapshotURL, statusChips, useHub, useNow,
+  AuthProvider, KIOSK_SESSION, ON_PI, api, fetchHealth, fmtClock, fmtTime, hasKioskSession, linkTrouble, openKioskSession, setActiveCredential,
+  signInWithPIN, snapshotURL, useHub, useNow,
   type BuildingState, type Credential, type HealthResponse, type HubEvent, type HubState,
 } from "@/lib/hub";
+import { useKiosk, usePages } from "@/lib/kiosk";
 
 gsap.registerPlugin(useGSAP);
+
+// Loaded when it is first opened: the charts weigh as much as the rest of the page.
+const EnergyView = lazy(() => import("@/components/smart-home/energy-view"));
 
 const VIEWS = [
   { id: "home", label: "Home", short: "Home", icon: House },
   { id: "security", label: "Security", short: "Security", icon: Shield },
   { id: "devices", label: "Devices", short: "Devices", icon: Lightbulb },
+  { id: "energy", label: "Energy", short: "Energy", icon: Zap },
   { id: "camera", label: "Camera", short: "Camera", icon: Cctv },
   { id: "users", label: "Users", short: "Users", icon: Users },
   { id: "log", label: "Activity log", short: "Log", icon: ScrollText },
@@ -85,21 +92,6 @@ async function signInOnThePi(secret: string | null): Promise<string | null> {
 const kioskSignIn = ON_PI ? signInOnThePi(takeBootstrap()) : null;
 
 type Theme = "light" | "dark";
-
-/** The hub's own 800x480 screen: the kiosk rules of smart-home.css. */
-const KIOSK = "(min-width: 761px) and (max-height: 620px)";
-
-function useMedia(query: string) {
-  const [match, setMatch] = useState(() => matchMedia(query).matches);
-  useEffect(() => {
-    const media = matchMedia(query);
-    const update = () => setMatch(media.matches);
-    media.addEventListener("change", update);
-    update();
-    return () => media.removeEventListener("change", update);
-  }, [query]);
-  return match;
-}
 
 function initialTheme(): Theme {
   try {
@@ -308,12 +300,22 @@ function SmartHome({
     },
     onUnauthorized,
   );
+  const { available, locked, lock, unlock } = useTouchLock(state);
+  const pressLock = async () => {
+    if (!locked) return lock();
+    const pin = await askPIN("PIN to unlock touch");
+    if (!pin) return;
+    run(async () => {
+      await api("/api/kiosk/unlock", { pin });
+      unlock();
+    });
+  };
   const [view, setView] = useState<ViewId>(routeFromHash);
   const [alerts, setAlerts] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   // On the Pi's own screen a view opens at once: animating it costs more than it gives.
-  const kiosk = useMedia(KIOSK);
+  const kiosk = useKiosk();
   const reduced = useNavigationReducedMotion(!kiosk);
   const ready = !!state;
 
@@ -351,6 +353,7 @@ function SmartHome({
     });
   }, { scope: content, dependencies: [view, ready, reduced], revertOnUpdate: true });
 
+  const trouble = linkTrouble(state, connected);
   const online = connected && !!state?.link.online;
   const alarm = !!state && (!!state.security.intruder || state.security.gas_emergency || state.security.heat_alarm);
   const dock: DockItem<ViewId>[] = VIEWS.map((v) => ({ ...v, alert: v.id === "security" && alarm }));
@@ -363,39 +366,41 @@ function SmartHome({
             <span className="gd-logo" aria-hidden="true"><House /></span>
             <div><strong>Smart Home</strong><small>{state?.sim ? "Simulator" : "Raspberry Pi hub"}</small></div>
           </div>
-          <div className="sh-chips" role="status" aria-label="Hub status">
-            {statusChips(state, connected).map((c) => <Status key={c.key} tone={c.tone} tick={c.tick}>{c.text}</Status>)}
+          {/* The weather, unless the figures below cannot be trusted. */}
+          <div className="sh-chips">
+            {trouble ? <span role="status"><Status tone={trouble.tone}>{trouble.text}</Status></span> : <WeatherStrip />}
           </div>
           <div className="gd-top-actions">
             <Clock />
             <button type="button" className="gd-icon-button" title={theme === "light" ? "Dark theme" : "Light theme"}
-              aria-label={theme === "light" ? "Switch to the dark theme" : "Switch to the light theme"} onClick={toggleTheme}>
+              aria-label={theme === "light" ? "Switch to the dark theme" : "Switch to the light theme"} inert={locked} onClick={toggleTheme}>
               {theme === "light" ? <Moon aria-hidden="true" /> : <Sun aria-hidden="true" />}
             </button>
             <button type="button" className="gd-icon-button gd-notices" aria-label={unread ? `Alerts, ${unread} new` : "Alerts"}
-              onClick={() => { setUnread(0); setAlerts(true); }}>
+              inert={locked} onClick={() => { setUnread(0); setAlerts(true); }}>
               <Bell aria-hidden="true" />{unread > 0 && <i aria-hidden="true" />}
             </button>
             {credential.kind === "token" && (
               <button type="button" className="gd-icon-button" title="Disconnect session" aria-label="Disconnect session"
-                onClick={onDisconnect}>
+                inert={locked} onClick={onDisconnect}>
                 <LogOut aria-hidden="true" />
               </button>
             )}
             {ON_PI && (
-              <button type="button" className="gd-icon-button" title="Close the app" aria-label="Close the app" onClick={closeApp}>
+              <button type="button" className="gd-icon-button" title="Close the app" aria-label="Close the app" inert={locked} onClick={closeApp}>
                 <Power aria-hidden="true" />
               </button>
             )}
+            {available && <LockButton locked={locked} onPress={pressLock} />}
           </div>
         </header>
 
-        <div className="gd-stage-wrap">
+        <div className="gd-stage-wrap" inert={locked}>
           <GlassDock items={dock} active={view} side select={select} label="Rooms and tools" />
           <main className="gd-stage">
             <div className="gd-stage-scroll" ref={scroll}>
               <div className="gd-content" ref={content} key={view} data-view={view}>
-                {state ? <View view={view} s={state} events={events} online={online} /> : (
+                {state ? <View view={view} s={state} events={events} online={online} openLog={() => select("log")} /> : (
                   <ViewHead title="Smart Home" description={connected ? "Connecting to the hub…" : "The hub is offline — retrying…"} />
                 )}
               </div>
@@ -403,8 +408,11 @@ function SmartHome({
           </main>
           <GlassDock items={dock} active={view} select={select} label="Views" />
         </div>
-        <footer className="gd-footer">
+        <footer className="gd-footer" inert={locked}>
           <span>Smart Home Hub · everything stays on the Pi</span>
+          <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">
+            Weather by Open-Meteo<ArrowUpRight aria-hidden="true" />
+          </a>
           <a href="https://unsplash.com/photos/e0oJLc5FYsg" target="_blank" rel="noreferrer">
             Photo by GoodLifeConstruction<ArrowUpRight aria-hidden="true" />
           </a>
@@ -507,11 +515,16 @@ function PinSignIn({ initialError, onSignedIn }: { initialError: string | null; 
   );
 }
 
-function View({ view, s, events, online }: { view: ViewId; s: HubState; events: HubEvent[]; online: boolean }) {
+function View({ view, s, events, online, openLog }: {
+  view: ViewId; s: HubState; events: HubEvent[]; online: boolean; openLog: () => void;
+}) {
   switch (view) {
-    case "home": return <HomeView s={s} events={events} online={online} />;
+    case "home": return <HomeView s={s} events={events} online={online} openLog={openLog} />;
     case "security": return <SecurityView s={s} />;
     case "devices": return <DevicesView s={s} />;
+    case "energy": return (
+      <Suspense fallback={<ViewHead title="Energy" description="Loading…" />}><EnergyView s={s} /></Suspense>
+    );
     case "camera": return <CameraView s={s} events={events} />;
     case "users": return <UsersView s={s} />;
     case "log": return <LogView events={events} />;
@@ -525,7 +538,11 @@ function Clock() {
 
 function AlertsDialog({ events, close, openLog }: { events: HubEvent[]; close: () => void; openLog: () => void }) {
   const { showSnapshot } = useActions();
-  const list = events.filter((e) => e.level === "alert").slice(0, 20);
+  const pages = usePages(
+    events.filter((e) => e.level === "alert").slice(0, 20),
+    270, (e) => 48 + 20 * Math.ceil(e.msg.length / 50), // the kiosk's px: a row, and each line of its message
+  );
+  const list = pages.shown;
   return (
     <Dialog title="Alerts" close={close} className="sh-alerts-dialog">
       <div className="gd-quick-list">
@@ -537,9 +554,12 @@ function AlertsDialog({ events, close, openLog }: { events: HubEvent[]; close: (
         ))}
         {list.length === 0 && <p className="gd-empty">No alerts</p>}
       </div>
-      <button type="button" className="gd-secondary sh-dialog-action" onClick={openLog}>
-        <ScrollText aria-hidden="true" />Open the activity log
-      </button>
+      <div className="sh-dialog-foot">
+        <Pager of={pages} label="Pages of alerts" />
+        <button type="button" className="gd-secondary sh-dialog-action" onClick={openLog}>
+          <ScrollText aria-hidden="true" />Open the activity log
+        </button>
+      </div>
     </Dialog>
   );
 }

@@ -16,13 +16,16 @@ import (
 	"syscall"
 	"time"
 
+	"smarthome/internal/alarmled"
 	"smarthome/internal/api"
 	"smarthome/internal/camera"
 	"smarthome/internal/config"
+	"smarthome/internal/energy"
 	"smarthome/internal/events"
 	"smarthome/internal/hub"
 	"smarthome/internal/monitor"
 	"smarthome/internal/serial"
+	"smarthome/internal/weather"
 	"smarthome/web"
 )
 
@@ -89,6 +92,25 @@ func main() {
 		pinHash = hub.HashPIN(cfg.PIN)
 	}
 
+	appliances := hub.NewAppliances()
+	power := energy.Open(energy.Config{
+		DataDir:      cfg.DataDir,
+		Appliances:   func() float64 { _, watts := appliances.Snapshot(); return watts },
+		MarketPrices: cfg.EnergyPrices,
+	})
+	defer power.Close()
+	var forecast *weather.Weather
+	if cfg.Weather {
+		forecast = weather.Open(weather.Config{
+			Place: energy.Place, Latitude: energy.Latitude, Longitude: energy.Longitude,
+			Path: filepath.Join(cfg.DataDir, "weather.json"),
+		})
+	}
+	if !cfg.Sim {
+		// The simulated homes ask for the prices only once somebody looks.
+		power.WantPrices()
+	}
+
 	var link *serial.Link
 	send := func(c serial.Command) error { return link.Send(c) }
 	home := hub.NewHome(hub.HomeConfig{
@@ -100,7 +122,20 @@ func main() {
 		PINConfigured:  pinConfigured,
 		TempAlarmAbove: cfg.TempAlarmAbove,
 		Sim:            cfg.Sim,
-	}, verifier, users, evLog, hub.NewAppliances(), cam, send, notify)
+	}, verifier, users, evLog, appliances, cam, send, notify)
+	presets, err := hub.OpenPresets(filepath.Join(cfg.DataDir, "presets.json"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	home.SetPresets(presets, func(now time.Time) *float64 {
+		if forecast == nil {
+			return nil
+		}
+		if r := forecast.Report(now); r.Now != nil {
+			return &r.Now.Temp
+		}
+		return nil
+	})
 
 	var simA *serial.SimArduino
 	var dial serial.Dialer
@@ -141,6 +176,8 @@ func main() {
 		Cam:         cam,
 		Sim:         simA,
 		Monitor:     mon,
+		Energy:      power,
+		Weather:     forecast,
 		SerialPort:  cfg.SerialPort,
 		SnapDir:     snapDir,
 		BearerToken: cfg.APIToken,
@@ -164,7 +201,22 @@ func main() {
 	}
 
 	go link.Run(ctx)
+	go power.Run(ctx)
 	go srv.RunBuildingLink(ctx)
+	if cfg.AlarmLED != 0 {
+		pin, err := alarmled.OpenPin(cfg.AlarmLED)
+		if err != nil {
+			log.Printf("alarm lamp off: %v", err)
+		} else {
+			log.Printf("alarm lamp on GPIO%d", cfg.AlarmLED)
+			lampOff := make(chan struct{})
+			go func() {
+				defer close(lampOff)
+				alarmled.Run(ctx, pin.Set, srv.Emergency)
+			}()
+			defer func() { <-lampOff; _ = pin.Close() }()
+		}
+	}
 	go func() {
 		tick := time.NewTicker(200 * time.Millisecond)
 		push := time.NewTicker(160 * time.Millisecond)

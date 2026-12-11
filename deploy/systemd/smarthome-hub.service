@@ -9,8 +9,9 @@ After=network-online.target
 Type=simple
 User=smarthome
 Group=smarthome
-# The Arduino's serial port, the camera, and the group of the kiosk's secret.
-SupplementaryGroups=dialout video smarthome-kiosk
+# The Arduino's serial port, the camera, the group of the kiosk's secret, and
+# the pin of the alarm lamp (SMARTHOME_ALARM_LED_GPIO).
+SupplementaryGroups=dialout video smarthome-kiosk gpio
 # Secrets and addresses: 0600 root, read by systemd, never on the command line.
 EnvironmentFile=/etc/smarthome/smarthome.env
 WorkingDirectory=/var/lib/smarthome
