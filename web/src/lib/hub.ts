@@ -129,6 +129,8 @@ export interface HubState {
   phones?: Phone[];
   /** The link to the building's alarm hub, and its warning (internal/api/buildinglink.go). */
   building?: BuildingLink;
+  /** The mode that keeps the house while the family is away (internal/hub/vacation.go). */
+  vacation?: { active: { name: string; msg: string } | null } | null;
 }
 
 /** An alarm in another apartment, as the building tells it: the floor, never the apartment. */
@@ -890,6 +892,7 @@ export function homeSummary(s: HubState) {
     !s.door.known ? "Door state unknown" : d.lockdown ? "Lockdown on" : d.open ? "Door unlocked" : "Door locked",
     m.away ? (s.security.armed ? "Armed" : `Arming · ${s.security.arm_in_s}s`) : "At home",
   ];
+  if (s.vacation?.active) parts.push(`Vacation (${s.vacation.active.name})`);
   if (s.sensors?.t != null) parts.push(`${s.sensors.t.toFixed(1)}°C inside`);
   return parts.join(" · ");
 }

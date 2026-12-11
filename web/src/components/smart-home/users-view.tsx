@@ -1,13 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { Smartphone, UserPlus, X } from "lucide-react";
+import { Ban, Check, Smartphone, Trash2, UserPlus, X } from "lucide-react";
 
 import { Dialog, Panel } from "@/components/ui/glassy-dashboard";
 import { ON_PI, api, useNow, type HubState, type Phone, type User } from "@/lib/hub";
+import { useKiosk, usePages } from "@/lib/kiosk";
 import { useActions } from "./actions";
-import { ViewHead } from "./parts";
+import { Pager, ViewHead } from "./parts";
+
+/** "11 Dec, 08:16": what fits beside the buttons on the kiosk. */
+const short = (t: string) => new Date(t).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 export function UsersView({ s }: { s: HubState }) {
   const { run, askPIN, askText } = useActions();
+  const room = s.enroll ? 3 : 4;
+  const users = usePages(s.users, room);
 
   const add = async () => {
     const name = await askText("Name of the new user");
@@ -22,13 +28,14 @@ export function UsersView({ s }: { s: HubState }) {
         actions={<button type="button" className="gd-primary" onClick={add}><UserPlus aria-hidden="true" />Add user</button>} />
       <div className="sh-users">
         {s.enroll && <Enroll name={s.enroll.name} until={s.enroll.until} />}
-        <Panel title="Residents" subtitle={`${s.users.length} ${s.users.length === 1 ? "tag" : "tags"} enrolled`}>
+        <Panel title="Residents" subtitle={`${s.users.length} ${s.users.length === 1 ? "tag" : "tags"} enrolled`}
+          action={<Pager of={users} label="Pages of residents" />}>
           <ul className="sh-user-list">
-            {s.users.map((u) => <UserRow key={u.id} u={u} />)}
+            {users.shown.map((u) => <UserRow key={u.id} u={u} />)}
           </ul>
           {s.users.length === 0 && <p className="gd-empty">No users yet. Tap Add user, then scan their tag.</p>}
         </Panel>
-        <Phones s={s} />
+        <Phones s={s} room={room} />
       </div>
     </>
   );
@@ -52,6 +59,7 @@ function Enroll({ name, until }: { name: string; until: string }) {
 }
 
 function UserRow({ u }: { u: User }) {
+  const kiosk = useKiosk();
   const { run, askPIN } = useActions();
   const toggle = async () => {
     const pin = await askPIN("Admin PIN");
@@ -66,10 +74,15 @@ function UserRow({ u }: { u: User }) {
       <span className="sh-avatar" aria-hidden="true">{u.name.slice(0, 1).toUpperCase()}</span>
       <div className="sh-who">
         <strong>{u.name}{!u.enabled && <span className="sh-off"> · disabled</span>}</strong>
-        <small>Tag {u.tag} · {u.last_seen ? "last seen " + new Date(u.last_seen).toLocaleString() : "never used"}</small>
+        <small>{kiosk ? (u.last_seen ? `Last seen ${short(u.last_seen)}` : "Never used")
+          : <>Tag {u.tag} · {u.last_seen ? "last seen " + new Date(u.last_seen).toLocaleString() : "never used"}</>}</small>
       </div>
-      <button type="button" className="gd-secondary" onClick={toggle}>{u.enabled ? "Disable" : "Enable"}</button>
-      <button type="button" className="gd-secondary sh-danger-outline" onClick={remove}>Delete</button>
+      <button type="button" className="gd-secondary" aria-label={`${u.enabled ? "Disable" : "Enable"} ${u.name}`} onClick={toggle}>
+        {kiosk ? (u.enabled ? <Ban aria-hidden="true" /> : <Check aria-hidden="true" />) : u.enabled ? "Disable" : "Enable"}
+      </button>
+      <button type="button" className="gd-secondary sh-danger-outline" aria-label={`Delete ${u.name}`} onClick={remove}>
+        {kiosk ? <Trash2 aria-hidden="true" /> : "Delete"}
+      </button>
     </li>
   );
 }
@@ -82,9 +95,11 @@ type Pairing = { home: string; hubs: string[]; expires_at: string; qr: { size: n
  * Phones pair through a QR code shown here on the Pi's screen (admin PIN):
  * each gets its own token, and Remove ends that one phone's access.
  */
-function Phones({ s }: { s: HubState }) {
+function Phones({ s, room }: { s: HubState; room: number }) {
   const { run, askPIN, toast } = useActions();
   const phones = s.phones ?? [];
+  const pages = usePages(phones, room);
+  const kiosk = useKiosk();
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const before = useRef<Set<string>>(new Set());
 
@@ -108,10 +123,15 @@ function Phones({ s }: { s: HubState }) {
   }, [phones, pairing, toast]);
 
   return (
-    <Panel title="Phones" subtitle={`${phones.length} paired with ${s.home ?? "this home"}`}
-      action={ON_PI && <button type="button" className="gd-secondary" onClick={add}><Smartphone aria-hidden="true" />Add phone</button>}>
+    <Panel title="Phones" subtitle={`${phones.length} paired${kiosk ? "" : ` with ${s.home ?? "this home"}`}`}
+      action={
+        <div className="sh-head-actions">
+          <Pager of={pages} label="Pages of phones" />
+          {ON_PI && <button type="button" className="gd-secondary" onClick={add}><Smartphone aria-hidden="true" />Add phone</button>}
+        </div>
+      }>
       <ul className="sh-user-list">
-        {phones.map((p) => <PhoneRow key={p.id} p={p} />)}
+        {pages.shown.map((p) => <PhoneRow key={p.id} p={p} />)}
       </ul>
       {phones.length === 0 && (
         <p className="gd-empty">{ON_PI ? "No phones yet. Tap Add phone, then scan the code in the app." : "No phones yet. Pair them from the Pi's screen."}</p>
@@ -144,6 +164,7 @@ function PairingCode({ p, close }: { p: Pairing; close: () => void }) {
 }
 
 function PhoneRow({ p }: { p: Phone }) {
+  const kiosk = useKiosk();
   const { run, askPIN } = useActions();
   const remove = async () => {
     const pin = await askPIN(`PIN to remove ${p.name}`);
@@ -154,9 +175,12 @@ function PhoneRow({ p }: { p: Phone }) {
       <span className="sh-avatar" aria-hidden="true"><Smartphone /></span>
       <div className="sh-who">
         <strong>{p.name}</strong>
-        <small>Paired {new Date(p.paired).toLocaleDateString()} · last seen {new Date(p.last_seen).toLocaleString()} · {p.encrypted ? "Encrypted" : "Not encrypted"}</small>
+        <small>{kiosk ? `${p.encrypted ? "Encrypted" : "Not encrypted"} · ${short(p.last_seen)}`
+          : `Paired ${new Date(p.paired).toLocaleDateString()} · last seen ${new Date(p.last_seen).toLocaleString()} · ${p.encrypted ? "Encrypted" : "Not encrypted"}`}</small>
       </div>
-      <button type="button" className="gd-secondary sh-danger-outline" onClick={remove}>Remove</button>
+      <button type="button" className="gd-secondary sh-danger-outline" aria-label={`Remove ${p.name}`} onClick={remove}>
+        {kiosk ? <Trash2 aria-hidden="true" /> : "Remove"}
+      </button>
     </li>
   );
 }

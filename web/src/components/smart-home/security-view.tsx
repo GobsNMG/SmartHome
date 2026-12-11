@@ -3,6 +3,7 @@ import { Flame, Footprints, KeyRound, LockKeyhole, ThermometerSun, Wind } from "
 
 import { Panel } from "@/components/ui/glassy-dashboard";
 import { api, beat, fmtTime, snapshotURL, type HubState } from "@/lib/hub";
+import { useKiosk } from "@/lib/kiosk";
 import { useActions } from "./actions";
 import { BuildingPanel } from "./building-link";
 import { AuthImg, Big, ViewHead } from "./parts";
@@ -17,6 +18,10 @@ const DEMO_TAGS: [string, () => string][] = [
 export function SecurityView({ s }: { s: HubState }) {
   const { run, askPIN, showSnapshot } = useActions();
   const [test, setTest] = useState("");
+  // The kiosk shows the simulator in place of the rest: both do not fit.
+  const kiosk = useKiosk();
+  const [simulator, setSimulator] = useState(false);
+  const simulating = kiosk && s.sim && simulator;
   const d = s.door;
   const engaged = d.lockdown === 1;
   const intruder = s.security.intruder;
@@ -38,10 +43,25 @@ export function SecurityView({ s }: { s: HubState }) {
     setTest(`${kind === "replay" ? "Replay attack" : "Forged frame"} → ${r.verdict}`);
   });
 
+  const attacks = (
+    <div className="sh-actions sh-wrap">
+      <button type="button" className="gd-secondary" onClick={() => attack("replay")}>Try a replay attack</button>
+      <button type="button" className="gd-secondary" onClick={() => attack("spoof")}>Try a forged frame</button>
+      {test && !kiosk && <span className="sh-sub sh-test" role="status">{test}</span>}
+    </div>
+  );
+
   return (
     <>
-      <ViewHead title="Security" description="Lockdown, intruder detection and the signed link to the Arduino" />
-      <div className="sh-two">
+      <ViewHead title="Security" description="Lockdown, intruder detection and the signed link to the Arduino"
+        actions={kiosk && s.sim && (
+          <div className="gd-period" role="group" aria-label="Show">
+            <button type="button" aria-pressed={!simulator} onClick={() => setSimulator(false)}>House</button>
+            <button type="button" aria-pressed={simulator} onClick={() => setSimulator(true)}>Simulator</button>
+          </div>
+        )} />
+      <div className="sh-two sh-security">
+        {!simulating && <>
         <Panel title="Lockdown" subtitle="Blocks RFID and dashboard unlock" tone={engaged || d.want_lockdown ? "coral" : undefined}>
           <Big tone={engaged || d.want_lockdown ? "coral" : undefined}>{engaged ? "Engaged" : d.want_lockdown ? "Requested…" : "Off"}</Big>
           <div className="sh-actions">
@@ -62,7 +82,8 @@ export function SecurityView({ s }: { s: HubState }) {
           )}
         </Panel>
 
-        <Panel title="Link integrity" subtitle={`Arduino → Pi · ${signing}`} className="sh-span">
+        <Panel title="Link integrity" className="sh-span sh-link" action={kiosk && attacks}
+          subtitle={kiosk && test ? <span className="sh-test" role="status">{test}</span> : `Arduino → Pi · ${signing}`}>
           <div className="sh-stats">
             {stats.map(([name, value, bad]) => (
               <div className="sh-stat" key={name} data-bad={(bad && value > 0) || undefined}>
@@ -72,16 +93,13 @@ export function SecurityView({ s }: { s: HubState }) {
             ))}
           </div>
           <code className="sh-raw">{l.last_raw || l.error || "—"}</code>
-          <div className="sh-actions sh-wrap">
-            <button type="button" className="gd-secondary" onClick={() => attack("replay")}>Try a replay attack</button>
-            <button type="button" className="gd-secondary" onClick={() => attack("spoof")}>Try a forged frame</button>
-            {test && <span className="sh-sub sh-test" role="status">{test}</span>}
-          </div>
+          {!kiosk && attacks}
         </Panel>
 
         <BuildingPanel link={s.building} />
+        </>}
 
-        {s.sim && (
+        {s.sim && (!kiosk || simulator) && (
           <Panel title="Simulator" subtitle="Inject physical events" className="sh-span">
             <div className="sh-actions sh-wrap">
               <span className="sh-sub">Scan a tag</span>

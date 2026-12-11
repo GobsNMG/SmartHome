@@ -9,14 +9,38 @@ const ICONS: Record<Appliance["kind"], LucideIcon> = { light: Lightbulb, ac: Air
 const AC_MODES = ["cool", "dry", "fan"];
 
 export function DevicesView({ s }: { s: HubState }) {
+  const vacation = s.vacation?.active;
   return (
     <>
-      <ViewHead title="Devices" description="Simulated appliances, driven by the real room temperature"
-        actions={<span className="sh-power"><b>{Math.round(s.power_w)} W</b>in use</span>} />
+      <ViewHead title="Devices"
+        description={vacation
+          ? <span className="sh-vacation"><b>Vacation ({vacation.name})</b> {vacation.msg}</span>
+          : "Simulated appliances, driven by the real room temperature"}
+        actions={<>
+          {vacation && <EndVacation />}
+          <span className="sh-power"><b>{Math.round(s.power_w)} W</b>in use</span>
+        </>} />
       <div className="sh-devices">
         {s.appliances.map((x) => <Device key={x.id} x={x} />)}
       </div>
     </>
+  );
+}
+
+/** For somebody who comes home without a phone. One tap alone could be an accident. */
+function EndVacation() {
+  const { run } = useActions();
+  const [sure, setSure] = useState(false);
+  useEffect(() => {
+    if (!sure) return;
+    const timer = setTimeout(() => setSure(false), 4000);
+    return () => clearTimeout(timer);
+  }, [sure]);
+  return (
+    <button type="button" className="gd-secondary sh-end-vacation"
+      onClick={() => (sure ? run(() => api("/api/vacation/end"), "Vacation ended") : setSure(true))}>
+      {sure ? "Tap again to end" : "End vacation"}
+    </button>
   );
 }
 

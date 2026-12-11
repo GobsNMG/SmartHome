@@ -57,10 +57,36 @@ export function useTouchLock(s: HubState | null) {
   return { available, locked: available && on, lock, unlock };
 }
 
-/** The padlock, last in the top bar: it asks for the PIN, or locks the touch. */
+/** One glint of the padlock: long enough to be found, and never faster than twice a second. */
+const GLINT_MS = 1600;
+
+/**
+ * The padlock, last in the top bar: it asks for the PIN, or locks the touch.
+ * While the touch is locked, a touch anywhere else makes it glint, to show
+ * where the way out is.
+ */
 export function LockButton({ locked, onPress }: { locked: boolean; onPress: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [glint, setGlint] = useState(false);
+  useEffect(() => {
+    if (!locked) return;
+    let timer = 0;
+    const touched = (e: PointerEvent) => {
+      const on = e.target instanceof Element ? e.target : null;
+      // Not for the padlock itself, the PIN pad or an alarm: those answer.
+      if (timer || on?.closest("dialog") || button.current?.contains(on)) return;
+      setGlint(true);
+      timer = window.setTimeout(() => { timer = 0; setGlint(false); }, GLINT_MS);
+    };
+    addEventListener("pointerdown", touched, { capture: true, passive: true });
+    return () => {
+      removeEventListener("pointerdown", touched, { capture: true });
+      clearTimeout(timer);
+      setGlint(false);
+    };
+  }, [locked]);
   return (
-    <button type="button" className="gd-icon-button sh-lock-button"
+    <button ref={button} type="button" className="gd-icon-button sh-lock-button" data-glint={glint || undefined}
       title={locked ? "Unlock the touchscreen" : "Lock the touchscreen"} aria-label={locked ? "Unlock the touchscreen" : "Lock the touchscreen"} onClick={onPress}>
       {locked ? <Lock aria-hidden="true" /> : <LockOpen aria-hidden="true" />}
     </button>

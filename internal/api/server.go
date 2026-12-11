@@ -278,6 +278,9 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
 
+	// The family's buttons and vacation modes (presets.go).
+	s.presetRoutes(mux)
+
 	mux.HandleFunc("POST /api/users/enroll", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.StartEnroll(b.Name, b.PIN) })))
 	mux.HandleFunc("POST /api/users/enroll/cancel", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { s.home.CancelEnroll(); return nil })))
 	mux.HandleFunc("POST /api/users/{id}/delete", s.withJSONDeadline(s.act(func(r *http.Request, b body) error { return s.home.DeleteUser(r.PathValue("id"), b.PIN) })))

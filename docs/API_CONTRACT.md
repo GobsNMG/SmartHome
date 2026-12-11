@@ -636,7 +636,61 @@ Proiectarea e în [BUILDING.md](./BUILDING.md).
 ```
 - **`code`:** codul WMO al vremii (0 senin, 3 înnorat, 45 ceață, 61 ploaie, 71 ninsoare, 95 furtună). **`humidity`:** umiditatea de afară, în %. **`wind`:** vântul, în km/h. **`today`:** minima și maxima zilei, în °C.
 - Fără `now`, hub-ul nu are prognoză pentru ora asta: nu a avut încă internet sau `SMARTHOME_WEATHER=false`.
-- Sursa e [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, gratuit pentru uz necomercial). Hub-ul cere prognoza cel mult o dată pe oră, doar cât se uită cineva, și trimite doar coordonatele orașului. O păstrează 7 zile în `data/weather.json`, deci merge și fără internet.
+- Sursa e [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, gratuit pentru uz necomercial). Hub-ul cere prognoza cel mult o dată pe oră, doar cât se uită cineva sau cât ține o vacanță (§3.13), și trimite doar coordonatele orașului. O păstrează 7 zile în `data/weather.json`, deci merge și fără internet.
+
+### 3.13 „Pregătește casa” și vacanța (implementat, `internal/hub/presets.go`, `vacation.go`)
+
+Familia își face butoanele (`scenes`) și modurile de vacanță. Hub-ul le ține în `data/presets.json` (`0600`), împreună cu programările și cu vacanța care rulează, deci o pană de curent nu schimbă nimic. Telefonul poate fi plecat: hub-ul pornește singur ce e programat.
+
+`GET /api/state` (și `state` din `GET /api/stream`) are în plus:
+```json
+{
+  "scenes": [
+    {
+      "id": "warm-home", "name": "Warm home", "icon": "flame", "pinned": true, "lead_min": 45,
+      "actions": [
+        {"id": "heater-bedroom", "on": true, "target": 22},
+        {"id": "light-living", "on": true, "level": 60}
+      ],
+      "planned": {"arrive_at": "2026-12-14T16:30:00Z", "start_at": "2026-12-14T15:45:00Z"}
+    }
+  ],
+  "vacation": {
+    "modes": [{"id": "winter", "name": "Winter", "icon": "snowflake", "min_temp": 13, "max_temp": null, "arm": true}],
+    "active": {
+      "mode": "winter", "name": "Winter", "since": "2026-12-11T07:11:40Z", "doing": "holding",
+      "msg": "The heating starts below 13 °C: 22.5 °C inside, -2 °C outside", "outside": -2
+    }
+  }
+}
+```
+`planned` și `active` sunt `null` când nu e nimic programat sau pornit. Un hub fără aceste funcții are `null` la `scenes` și `vacation`.
+
+| Rută (toate `POST`, fără PIN) | Corp | Ce face |
+|---|---|---|
+| `/api/scenes`, `/api/scenes/{id}` | `{name, icon, pinned, lead_min, actions}` | Face un buton nou, respectiv îl schimbă pe cel cu `id`. Întoarce `{ok, id}`. |
+| `/api/scenes/{id}/run` | `{}` sau `{"in_min": 90}` | Pornește acum, sau la timp pentru sosirea de peste 90 de minute (cel mult 180 de zile). |
+| `/api/scenes/{id}/cancel` | `{}` | Anulează programarea. |
+| `/api/scenes/{id}/delete` | `{}` | Șterge butonul. |
+| `/api/vacation/modes`, `/api/vacation/modes/{id}` | `{name, icon, min_temp, max_temp, arm}` | Mod nou, respectiv schimbat, chiar și cel activ. Întoarce `{ok, id}`. |
+| `/api/vacation/modes/{id}/delete` | `{}` | Șterge modul. Cel activ nu se poate șterge. |
+| `/api/vacation/start` | `{"mode": "winter"}`, opțional cu `"scene"` și `"back_in_min"` | Pornește vacanța sau îi schimbă modul. Cu `scene` și `back_in_min`, butonul pregătește casa pentru întoarcere. |
+| `/api/vacation/end` | `{}` | Încheie vacanța. |
+
+- **Auth:** token, sesiunea kiosk sau canalul criptat. Ce refuză hub-ul vine ca `409 conflict`, cu un mesaj de arătat omului.
+- **Limite:** nume de 1–24 de caractere pe un rând; `icon` un nume scurt (`a-z0-9-`); `lead_min` 0–180; cel mult 12 butoane și 8 moduri; `min_temp` 5–25 °C, `max_temp` 18–31 °C, cu cel puțin 3 °C între ele. Reglajele aparatelor sunt cele de la `POST /api/appliances/{id}`; încălzirea acceptă acum 5–30 °C.
+- **`in_min` e o durată, nu o oră**, ca un telefon și un Pi cu ceasuri diferite să se înțeleagă.
+- **Programări:** butonul pornește cu `lead_min` minute înainte de sosire. După o pană de curent pornește și cu întârziere, dar nu mai târziu de 3 ore după ora sosirii.
+- **Vacanța, iarna:** încălzirea ține `min_temp`. La −7 °C afară sau mai frig ține cu 2 °C mai mult. Fără citire de la senzor, încălzirea merge pe termostatul ei.
+- **Vacanța, vara:** peste `max_temp`, hub-ul ventilează dacă afară e cu cel puțin 2 °C mai răcoare decât în casă; altfel pornește aerul condiționat. Temperatura de afară vine din prognoză (§3.12).
+- **La pornire** stinge luminile, anulează programările vechi și, cu `arm`, armează alarma. **Cât ține**, refuză comenzile manuale pentru încălzire, aer condiționat și ventilație. **La sfârșit** le pune la loc cum erau, dar nu dezarmează.
+- **Un buton pornit în timpul vacanței o încheie:** familia se întoarce.
+- **Gazul și incendiul au prioritate:** butoanele așteaptă sau sunt refuzate, vacanța stă pe pauză și nu se poate porni sau încheia. La incendiu, oprește și aerul pe care îl pornise ea. După alarmă, încălzirea revine singură.
+- Butoanele și vacanța nu deschid ușa, nu dezarmează și nu sună.
+
+Aparatele sunt simulate, ca peste tot în hub; temperatura din casă (DHT11) și cea de afară sunt reale.
+
+Valorile de pornire: 13 °C iarna e pragul de 55 °F recomandat de obicei pentru o casă goală; −7 °C (20 °F) e temperatura de afară la care, în măsurătorile Universității din Illinois, au început să înghețe țevile neizolate din spații neîncălzite.
 
 ## 4. Aliniere Tipuri TypeScript (`SmarHomeApp/mobile`)
 

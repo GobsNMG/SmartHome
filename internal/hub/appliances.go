@@ -71,28 +71,92 @@ func (a *Appliances) Apply(id string, p AppliancePatch) (string, error) {
 	if p.On != nil && *p.On && x.Inhibit != "" {
 		return "", fmt.Errorf("%s is blocked: %s", x.Name, x.Inhibit)
 	}
+	if err := x.check(p); err != nil {
+		return "", err
+	}
+	x.set(p)
+	a.recomputeLocked()
+	return describe(x), nil
+}
+
+// Check says whether Apply would accept a patch, alarms aside.
+func (a *Appliances) Check(id string, p AppliancePatch) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	x := a.find(id)
+	if x == nil {
+		return errors.New("no such appliance")
+	}
+	if p.On != nil && *p.On && x.Kind == "light" && p.Level != nil && *p.Level == 0 {
+		return errors.New("a light that is on needs a level of 1-100")
+	}
+	return x.check(p)
+}
+
+// Settings are how the appliances of some kinds are set now, to put back later.
+func (a *Appliances) Settings(kinds ...string) []SceneAction {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []SceneAction
+	for _, x := range a.list {
+		if !slices.Contains(kinds, x.Kind) {
+			continue
+		}
+		s := SceneAction{ID: x.ID, AppliancePatch: AppliancePatch{On: ptr(x.On)}}
+		switch x.Kind {
+		case "light", "fan":
+			s.Level = ptr(x.Level)
+		case "ac":
+			s.Target, s.Mode = ptr(x.Target), ptr(x.Mode)
+		case "heater":
+			s.Target = ptr(x.Target)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// Kind is what an appliance is ("" = there is no such one), and its name.
+func (a *Appliances) Kind(id string) (kind, name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if x := a.find(id); x != nil {
+		return x.Kind, x.Name
+	}
+	return "", ""
+}
+
+// check refuses settings the appliance does not have.
+func (x *Appliance) check(p AppliancePatch) error {
 	if p.Level != nil {
 		lo, hi := 0, 100
 		if x.Kind == "fan" {
 			lo, hi = 1, 3
 		} else if x.Kind != "light" {
-			return "", errors.New("level not supported")
+			return errors.New("level not supported")
 		}
 		if *p.Level < lo || *p.Level > hi {
-			return "", fmt.Errorf("level must be %d-%d", lo, hi)
+			return fmt.Errorf("level must be %d-%d", lo, hi)
 		}
 	}
 	if p.Target != nil {
-		if x.Kind != "ac" && x.Kind != "heater" {
-			return "", errors.New("target not supported")
+		lo := 16.0
+		if x.Kind == "heater" {
+			lo = 5 // frost protection, in a house nobody lives in for a while
+		} else if x.Kind != "ac" {
+			return errors.New("target not supported")
 		}
-		if *p.Target < 16 || *p.Target > 30 || math.IsNaN(*p.Target) {
-			return "", errors.New("target must be 16-30 °C")
+		if *p.Target < lo || *p.Target > 30 || math.IsNaN(*p.Target) {
+			return fmt.Errorf("target must be %.0f-30 °C", lo)
 		}
 	}
 	if p.Mode != nil && (x.Kind != "ac" || !slices.Contains([]string{"cool", "dry", "fan"}, *p.Mode)) {
-		return "", errors.New("invalid mode")
+		return errors.New("invalid mode")
 	}
+	return nil
+}
+
+func (x *Appliance) set(p AppliancePatch) {
 	if p.On != nil {
 		x.On = *p.On
 	}
@@ -108,8 +172,19 @@ func (a *Appliances) Apply(id string, p AppliancePatch) (string, error) {
 	if p.Mode != nil {
 		x.Mode = *p.Mode
 	}
+}
+
+// Keep holds every appliance of a kind at p. One that an alarm blocks stays
+// as the alarm left it.
+func (a *Appliances) Keep(kind string, p AppliancePatch) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, x := range a.list {
+		if x.Kind == kind && x.Inhibit == "" {
+			x.set(p)
+		}
+	}
 	a.recomputeLocked()
-	return describe(x), nil
 }
 
 func describe(x *Appliance) string {

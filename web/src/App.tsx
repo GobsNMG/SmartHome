@@ -14,7 +14,7 @@ import { ConnectView } from "@/components/smart-home/connect-view";
 import { DevicesView } from "@/components/smart-home/devices-view";
 import { HomeView } from "@/components/smart-home/home-view";
 import { LogView } from "@/components/smart-home/log-view";
-import { AuthImg, Status, ViewHead } from "@/components/smart-home/parts";
+import { AuthImg, Pager, Status, ViewHead } from "@/components/smart-home/parts";
 import { SecurityView } from "@/components/smart-home/security-view";
 import { LockButton, useTouchLock } from "@/components/smart-home/touch-lock";
 import { UsersView } from "@/components/smart-home/users-view";
@@ -26,6 +26,7 @@ import {
   signInWithPIN, snapshotURL, useHub, useNow,
   type BuildingState, type Credential, type HealthResponse, type HubEvent, type HubState,
 } from "@/lib/hub";
+import { useKiosk, usePages } from "@/lib/kiosk";
 
 gsap.registerPlugin(useGSAP);
 
@@ -91,21 +92,6 @@ async function signInOnThePi(secret: string | null): Promise<string | null> {
 const kioskSignIn = ON_PI ? signInOnThePi(takeBootstrap()) : null;
 
 type Theme = "light" | "dark";
-
-/** The hub's own 800x480 screen: the kiosk rules of smart-home.css. */
-const KIOSK = "(min-width: 761px) and (max-height: 620px)";
-
-function useMedia(query: string) {
-  const [match, setMatch] = useState(() => matchMedia(query).matches);
-  useEffect(() => {
-    const media = matchMedia(query);
-    const update = () => setMatch(media.matches);
-    media.addEventListener("change", update);
-    update();
-    return () => media.removeEventListener("change", update);
-  }, [query]);
-  return match;
-}
 
 function initialTheme(): Theme {
   try {
@@ -329,7 +315,7 @@ function SmartHome({
   const scroll = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   // On the Pi's own screen a view opens at once: animating it costs more than it gives.
-  const kiosk = useMedia(KIOSK);
+  const kiosk = useKiosk();
   const reduced = useNavigationReducedMotion(!kiosk);
   const ready = !!state;
 
@@ -414,7 +400,7 @@ function SmartHome({
           <main className="gd-stage">
             <div className="gd-stage-scroll" ref={scroll}>
               <div className="gd-content" ref={content} key={view} data-view={view}>
-                {state ? <View view={view} s={state} events={events} online={online} /> : (
+                {state ? <View view={view} s={state} events={events} online={online} openLog={() => select("log")} /> : (
                   <ViewHead title="Smart Home" description={connected ? "Connecting to the hub…" : "The hub is offline — retrying…"} />
                 )}
               </div>
@@ -529,9 +515,11 @@ function PinSignIn({ initialError, onSignedIn }: { initialError: string | null; 
   );
 }
 
-function View({ view, s, events, online }: { view: ViewId; s: HubState; events: HubEvent[]; online: boolean }) {
+function View({ view, s, events, online, openLog }: {
+  view: ViewId; s: HubState; events: HubEvent[]; online: boolean; openLog: () => void;
+}) {
   switch (view) {
-    case "home": return <HomeView s={s} events={events} online={online} />;
+    case "home": return <HomeView s={s} events={events} online={online} openLog={openLog} />;
     case "security": return <SecurityView s={s} />;
     case "devices": return <DevicesView s={s} />;
     case "energy": return (
@@ -550,7 +538,11 @@ function Clock() {
 
 function AlertsDialog({ events, close, openLog }: { events: HubEvent[]; close: () => void; openLog: () => void }) {
   const { showSnapshot } = useActions();
-  const list = events.filter((e) => e.level === "alert").slice(0, 20);
+  const pages = usePages(
+    events.filter((e) => e.level === "alert").slice(0, 20),
+    270, (e) => 48 + 20 * Math.ceil(e.msg.length / 50), // the kiosk's px: a row, and each line of its message
+  );
+  const list = pages.shown;
   return (
     <Dialog title="Alerts" close={close} className="sh-alerts-dialog">
       <div className="gd-quick-list">
@@ -562,9 +554,12 @@ function AlertsDialog({ events, close, openLog }: { events: HubEvent[]; close: (
         ))}
         {list.length === 0 && <p className="gd-empty">No alerts</p>}
       </div>
-      <button type="button" className="gd-secondary sh-dialog-action" onClick={openLog}>
-        <ScrollText aria-hidden="true" />Open the activity log
-      </button>
+      <div className="sh-dialog-foot">
+        <Pager of={pages} label="Pages of alerts" />
+        <button type="button" className="gd-secondary sh-dialog-action" onClick={openLog}>
+          <ScrollText aria-hidden="true" />Open the activity log
+        </button>
+      </div>
     </Dialog>
   );
 }

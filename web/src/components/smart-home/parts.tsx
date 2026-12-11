@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import { Camera } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight } from "lucide-react";
 
 import { fmtTime, levelTone, useAuthImage, type HubEvent, type Tone } from "@/lib/hub";
+import type { Pages } from "@/lib/kiosk";
 import { useActions } from "./actions";
 
 // Small pieces shared by the views, drawn with the Glassy Dashboard classes.
@@ -67,6 +68,22 @@ export function AuthImg({ path, alt, className }: { path: string; alt: string; c
   return <img className={className} src={url} alt={alt} />;
 }
 
+/** Turns the pages of a list on the kiosk (usePages); nothing when one page holds it all. */
+export function Pager({ of, label }: { of: Pages<unknown>; label: string }) {
+  if (of.count < 2) return null;
+  return (
+    <div className="sh-pager" role="group" aria-label={label}>
+      <button type="button" className="gd-icon-button" aria-label="Previous page" disabled={of.page === 0} onClick={() => of.turn(-1)}>
+        <ChevronLeft aria-hidden="true" />
+      </button>
+      <span aria-live="polite">{of.page + 1}/{of.count}</span>
+      <button type="button" className="gd-icon-button" aria-label="Next page" disabled={of.page === of.count - 1} onClick={() => of.turn(1)}>
+        <ChevronRight aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
 export function EventTable({ events, empty }: { events: HubEvent[]; empty: string }) {
   const { showSnapshot } = useActions();
   return (
@@ -80,7 +97,7 @@ export function EventTable({ events, empty }: { events: HubEvent[]; empty: strin
             <tr key={e.id} data-level={e.level}>
               <td>{fmtTime(e.time)}</td>
               <td><Status tone={levelTone(e.level)}>{e.kind}</Status></td>
-              <td className="sh-msg">
+              <td className="sh-msg"><div>
                 {e.msg}
                 {e.snapshot && (
                   <button type="button" className="sh-snap-button" aria-label="Show the camera snapshot"
@@ -88,7 +105,7 @@ export function EventTable({ events, empty }: { events: HubEvent[]; empty: strin
                     <Camera aria-hidden="true" />
                   </button>
                 )}
-              </td>
+              </div></td>
             </tr>
           ))}
         </tbody>

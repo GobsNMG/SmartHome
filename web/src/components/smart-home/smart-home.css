@@ -121,6 +121,33 @@
 }
 .sh-snap-button svg { width: 16px; height: 16px; }
 
+/* The kiosk shows the last event alone; it opens the log. */
+.sh-last { display: flex; align-items: center; gap: 12px; min-block-size: 44px; padding-block: 0; text-align: start; font-size: 12px; }
+.sh-last time { color: var(--gd-muted); font-variant-numeric: tabular-nums; }
+.sh-last > span:last-of-type { flex: 1; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sh-last > svg { width: 16px; height: 16px; color: var(--gd-muted); }
+
+/* Pages of a list, on the kiosk only. */
+.sh-pager { display: flex; align-items: center; gap: 4px; }
+.sh-pager span { min-inline-size: 32px; color: var(--gd-muted); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+.sh-pager .gd-icon-button { min-inline-size: 40px; min-block-size: 40px; }
+.sh-head-actions { display: flex; align-items: center; gap: 8px; }
+.sh-dialog-foot { display: flex; align-items: center; gap: 12px; margin-block-start: 12px; }
+.sh-dialog-foot .sh-dialog-action { flex: 1; margin: 0; }
+
+/* A touch on the locked screen: the padlock fills with ochre while three
+   rings leave it, one every half second. */
+.sh-lock-button { position: relative; }
+.sh-lock-button svg { position: relative; z-index: 1; }
+.sh-lock-button::before, .sh-lock-button::after { content: ""; position: absolute; inset: 0; border-radius: inherit; opacity: 0; pointer-events: none; }
+.sh-lock-button::before { background: var(--gd-ochre); transition: opacity .2s var(--gd-ease); }
+.sh-lock-button::after { border: 3px solid var(--gd-ochre); }
+.gd-app .sh-lock-button[data-glint] { color: var(--gd-primary-ink); }
+.sh-lock-button[data-glint]::before { opacity: 1; }
+.sh-lock-button[data-glint]::after { animation: sh-glint .5s ease-out 3; }
+@keyframes sh-glint { from { opacity: .9; scale: 1; } to { opacity: 0; scale: 1.7; } }
+@media (prefers-reduced-motion: reduce) { .sh-lock-button[data-glint]::after { animation: none; } }
+
 /* ------------------------------------------------------------- security */
 .sh-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .sh-span { grid-column: 1 / -1; }
@@ -139,6 +166,9 @@
 }
 
 /* ------------------------------------------------------------- devices */
+.sh-end-vacation { min-inline-size: 148px; }
+.sh-vacation { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.35; white-space: normal; }
+.sh-vacation b { color: var(--gd-ink); font-weight: 600; }
 .sh-power { display: inline-flex; align-items: baseline; gap: 6px; color: var(--gd-muted); font-size: 12px; }
 .sh-power b { color: var(--gd-ink); font-size: 20px; font-weight: 600; }
 .sh-devices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
@@ -248,7 +278,7 @@
 .sh-enroll > div { flex: 1; min-inline-size: 0; }
 .sh-enroll strong { display: block; font-size: 14px; font-weight: 600; }
 .sh-enroll small { display: block; margin-block-start: 4px; color: var(--gd-muted); font-size: 12px; }
-.sh-user-list { display: grid; gap: 8px; }
+.sh-user-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .sh-user {
   display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: var(--gd-radius-control);
   border: 1px solid var(--gd-line); background: var(--gd-inner);
@@ -402,6 +432,67 @@
   .gd-metric { min-block-size: 96px; }
   .sh-big, .gd-metric-value { font-size: 28px; }
   .sh-keypad button { min-block-size: 52px; }
+
+  /* Every view fits the screen whole. The title, its sentence and its buttons
+     share one 40px line, which leaves 334px for the view. */
+  .gd-stage-scroll { padding: 12px; }
+  .gd-view-head { flex-flow: row nowrap; align-items: center; gap: 12px; min-block-size: 40px; margin-block-end: 8px; }
+  .gd-view-head > div:first-child { flex: 1; display: flex; align-items: baseline; gap: 12px; min-inline-size: 0; }
+  .gd-view-head h1 { flex: none; font-size: 24px; }
+  .gd-view-head p { overflow: hidden; margin: 0; white-space: nowrap; text-overflow: ellipsis; }
+  .gd-view-actions { flex: none; flex-wrap: nowrap; }
+  .gd-view-actions .gd-period { padding-block: 1px; }
+  .gd-content[data-view="log"] .gd-view-head p { display: none; }
+
+  .sh-home > :is(.sh-door, .sh-mode) .gd-panel-head p { display: none; }
+  .sh-home > :is(.sh-door, .sh-mode) .gd-panel-head { margin-block-end: 4px; }
+
+  .sh-security { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .sh-security > .sh-building { grid-column: auto; order: 1; }
+  .sh-security > .sh-span:not(.sh-building) { order: 2; }
+  .sh-security > :not(.sh-span, .sh-building) .sh-big, .sh-building .sh-big { font-size: 22px; }
+  .sh-security > .gd-panel:not(.sh-link) { display: flex; flex-direction: column; }
+  .sh-security > .gd-panel:not(.sh-link) > .sh-actions { margin-block-start: auto; padding-block-start: 8px; flex-wrap: nowrap; }
+  .sh-security > .gd-panel:not(.sh-link) > .sh-actions > button { flex: 1 1 auto; padding-inline: 8px; }
+  .sh-security > .gd-panel:first-child .gd-panel-head p, .sh-security .sh-building .gd-panel-head p { display: none; }
+  .sh-security .gd-panel-head { margin-block-end: 8px; }
+  .sh-security .gd-panel:has(> .sh-thumb) { position: relative; }
+  .sh-security .gd-panel > .sh-thumb { position: absolute; inset: auto 12px 12px auto; inline-size: 92px; margin: 0; }
+  .sh-link .gd-panel-head { align-items: center; }
+  .sh-link .sh-actions { flex: none; margin: 0; }
+  .sh-link .sh-raw { max-block-size: none; margin-block-start: 8px; padding-block: 6px; white-space: nowrap; text-overflow: ellipsis; }
+  .sh-stat { gap: 2px; padding-block: 6px; }
+
+  /* A device on two lines: its picture, name, state and switch; its control. */
+  .sh-devices { gap: 12px 8px; }
+  .sh-device { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-content: start; gap: 0 6px; }
+  .sh-device :is(.sh-device-head, .sh-device-head > div, .sh-device-row) { display: contents; }
+  .sh-device-icon { grid-area: 1 / 1 / span 2; align-self: center; inline-size: 36px; block-size: 36px; }
+  .sh-device-head h2 { grid-area: 1 / 2; align-self: end; font-size: 13px; }
+  .sh-device-head p { display: none; }
+  .sh-device-state { grid-area: 2 / 2; align-self: start; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .sh-device[data-inhibit] .sh-device-state { white-space: normal; line-height: 1.25; }
+  .sh-power-button { grid-area: 1 / 3 / span 2; inline-size: 40px; padding: 0; justify-content: center; font-size: 0; gap: 0; }
+  .sh-device > :is(.sh-dimmer, .sh-speeds, .sh-setpoint) { grid-column: 1 / -1; margin-block-start: 12px; min-block-size: 44px; }
+
+  /* The picture keeps its 4:3 and takes the height; the rest goes beside it. */
+  .sh-camera { grid-template-columns: 445px minmax(0, 1fr); gap: 8px 12px; align-items: stretch; }
+  .sh-camera-side { gap: 8px; grid-template-rows: auto auto minmax(0, 1fr); }
+  .sh-camera-side .gd-panel-head { margin-block-end: 8px; }
+  .sh-camera-side .sh-big { font-size: 22px; }
+  .sh-snaps-panel .gd-panel-head p { display: none; }
+  .sh-snaps-panel .gd-empty { padding-block: 8px; }
+
+  /* Residents and phones side by side, four to a page; names over icons. */
+  .sh-users { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+  .sh-users > .sh-enroll { grid-column: 1 / -1; padding-block: 7px; }
+  .sh-users .gd-panel-head { align-items: center; min-block-size: 40px; margin-block-end: 8px; }
+  .sh-user { gap: 8px; min-block-size: 56px; padding: 7px 8px 7px 12px; }
+  .sh-user .sh-avatar { display: none; }
+  .sh-who strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .sh-user > button { flex: none; inline-size: 40px; min-block-size: 40px; padding: 0; }
+
+  .sh-log .sh-msg > div { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 }
 
 /* ------------------------------------------------------------------ energy
@@ -459,7 +550,7 @@
   .sh-energy-tile { padding-block: 8px; gap: 2px; }
   .sh-energy-value { font-size: 24px; }
   .sh-energy-plot { padding-block: 8px; }
-  .sh-energy-chart { block-size: 152px; }
+  .sh-energy-chart { block-size: 166px; }
   .sh-energy { gap: 8px; }
   .sh-energy-sources { font-size: 11px; }
 }

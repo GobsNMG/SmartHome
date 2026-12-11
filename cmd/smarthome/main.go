@@ -123,6 +123,19 @@ func main() {
 		TempAlarmAbove: cfg.TempAlarmAbove,
 		Sim:            cfg.Sim,
 	}, verifier, users, evLog, appliances, cam, send, notify)
+	presets, err := hub.OpenPresets(filepath.Join(cfg.DataDir, "presets.json"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	home.SetPresets(presets, func(now time.Time) *float64 {
+		if forecast == nil {
+			return nil
+		}
+		if r := forecast.Report(now); r.Now != nil {
+			return &r.Now.Temp
+		}
+		return nil
+	})
 
 	var simA *serial.SimArduino
 	var dial serial.Dialer

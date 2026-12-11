@@ -6,6 +6,7 @@ import {
   ApiError, aiView, connectMJPEG, fmtTime, snapshotURL, useAuthSession,
   type HubEvent, type HubState, type Person, type Tone,
 } from "@/lib/hub";
+import { useKiosk } from "@/lib/kiosk";
 import { useActions } from "./actions";
 import { AuthImg, Big, Status, ViewHead } from "./parts";
 
@@ -15,7 +16,8 @@ export function CameraView({ s, events }: { s: HubState; events: HubEvent[] }) {
   const { showSnapshot } = useActions();
   const c = s.camera;
   const { a, looking, persons } = aiView(s);
-  const snaps = events.filter((e) => e.snapshot).slice(0, 8);
+  // The newest two fit the kiosk; the older ones open from the activity log.
+  const snaps = events.filter((e) => e.snapshot).slice(0, useKiosk() ? 2 : 8);
 
   let state: string, sub: string;
   if (!a.enabled) [state, sub] = ["Off", "Not configured on this hub"];

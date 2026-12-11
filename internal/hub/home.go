@@ -93,6 +93,12 @@ type Home struct {
 	banner        *Banner
 	pinFails      int
 	pinBlockUntil time.Time
+
+	// What the family set up (presets.go) and the vacation that runs (vacation.go)
+	presets   *Presets                     // nil = off
+	outside   func(now time.Time) *float64 // the temperature outside
+	vacation  VacationNow
+	presetsAt time.Time // last time the plans and the vacation were looked at
 }
 
 type HomeConfig struct {
@@ -720,6 +726,10 @@ func (h *Home) Tick(now time.Time) {
 	if h.mode == "AWAY" {
 		changed = true
 	}
+	if now.Sub(h.presetsAt) >= time.Second {
+		h.presetsAt = now
+		changed = h.tendPresets(now) || changed
+	}
 	h.evaluateIntrusion(now)
 	if changed {
 		h.notify()
@@ -770,6 +780,7 @@ func (h *Home) setMode(mode, by string) {
 		return
 	}
 	h.mode = mode
+	h.vacationArmed(mode == "AWAY")
 	h.personAt, h.personFrame, h.personBoxes, h.aiEmpty = time.Time{}, nil, nil, 0
 	if mode == "AWAY" {
 		h.armed, h.armAt = false, time.Now().Add(h.cfg.ExitDelay)
@@ -980,6 +991,9 @@ func (h *Home) SetUserEnabled(id string, on bool, pin string) error {
 
 func (h *Home) SetAppliance(id string, p AppliancePatch, by string) error {
 	return h.do(func() error {
+		if kind, name := h.appl.Kind(id); h.onVacation() && kind != "" && kind != "light" {
+			return fmt.Errorf("%s is kept by the vacation mode — end the vacation first", name)
+		}
 		msg, err := h.appl.Apply(id, p)
 		if err == nil {
 			h.events.Add(events.LevelInfo, "appliance", msg+" ("+by+")", nil)
@@ -1036,6 +1050,9 @@ type State struct {
 	Camera     camera.CameraStatus `json:"camera"`
 	AI         camera.AIStatus     `json:"ai"`
 	Sim        bool                `json:"sim"`
+	// null on a hub without them
+	Scenes   []Scene       `json:"scenes"`
+	Vacation *VacationView `json:"vacation"`
 }
 
 type LinkView struct {
@@ -1168,5 +1185,12 @@ func (h *Home) State() State {
 	s.Banner = h.banner
 	s.Camera = h.cam.Status()
 	s.AI = h.aiStatus()
+	if p := h.presets; p != nil {
+		s.Scenes, s.Vacation = p.Scenes, &VacationView{Modes: p.Modes}
+		if p.Vacation != nil {
+			active := h.vacation
+			s.Vacation.Active = &active
+		}
+	}
 	return s
 }

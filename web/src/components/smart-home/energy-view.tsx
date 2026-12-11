@@ -5,6 +5,7 @@ import { CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "rec
 import { Badge } from "@/components/ui/badge-2";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/line-charts-6";
+import { useKiosk } from "@/lib/kiosk";
 import { useEnergy, type EnergyRange, type EnergyReport, type HubState } from "@/lib/hub";
 import { ViewHead } from "./parts";
 
@@ -57,6 +58,8 @@ export default function EnergyView({ s }: { s: HubState }) {
   const [unit, setUnit] = useState<Unit>("kwh");
   const [metric, setMetric] = useState<Metric>("balance");
   const { report, error } = useEnergy(range, s.power_w);
+  // The table repeats the chart, whose values show under a finger.
+  const kiosk = useKiosk();
 
   return (
     <>
@@ -81,7 +84,7 @@ export default function EnergyView({ s }: { s: HubState }) {
             </CardContent>
           </Card>
           <Sources r={report} />
-          <EnergyTable r={report} unit={unit} />
+          {!kiosk && <EnergyTable r={report} unit={unit} />}
         </div>
       )}
     </>
